@@ -140,8 +140,36 @@ pub fn rename_without_replacing(_: &std::path::Path, _: &std::path::Path) -> std
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// The files and folders this user's programs have open, with the program names.
-pub fn open_files() -> std::io::Result<Vec<(String, std::path::PathBuf)>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub id: i32,
+    pub name: String,
+}
+
+/// The app that a running program is part of. Apps have helpers, which are apps
+/// inside the app, so this is the outermost one.
+#[cfg(target_os = "macos")]
+pub fn app_of(program: &Program) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as the call is told.
+    let length = unsafe { libc::proc_pidpath(program.id, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    let path = std::ffi::OsStr::from_bytes(buffer.get(..usize::try_from(length).ok()?)?);
+    outermost_app(path.as_ref())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn app_of(_: &Program) -> Option<std::path::PathBuf> {
+    None
+}
+
+fn outermost_app(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let is_app = |path: &&std::path::Path| path.extension().is_some_and(|end| end == "app");
+    path.ancestors().skip(1).filter(is_app).last().map(Into::into)
+}
+
+/// The files and folders this user's programs have open.
+pub fn open_files() -> std::io::Result<Vec<(Program, std::path::PathBuf)>> {
     use std::io::Error;
     // SAFETY: always succeeds and has no arguments.
     let user = unsafe { libc::geteuid() }.to_string();
@@ -153,13 +181,16 @@ pub fn open_files() -> std::io::Result<Vec<(String, std::path::PathBuf)>> {
     let text = String::from_utf8_lossy(&output.stdout);
     let me = std::process::id().to_string();
     let mut found_me = false;
-    let mut program = "";
+    let mut program = Program { id: 0, name: String::new() };
     let mut files = Vec::new();
     for line in text.lines() {
         match line.split_at_checked(1) {
-            Some(("p", id)) => found_me |= id == me,
-            Some(("c", name)) => program = name,
-            Some(("n", path)) if path.starts_with('/') => files.push((program.to_owned(), path.into())),
+            Some(("p", id)) => {
+                found_me |= id == me;
+                program.id = id.parse().unwrap_or(0);
+            }
+            Some(("c", name)) => program.name = name.to_owned(),
+            Some(("n", path)) if path.starts_with('/') => files.push((program.clone(), path.into())),
             _ => {}
         }
     }
@@ -363,5 +394,24 @@ pub fn remove_access_list(path: &std::path::Path) {
             acl_set_link_np(path.as_ptr(), ACL_TYPE_EXTENDED, acl);
             acl_free(acl);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outermost_app;
+    use std::path::Path;
+
+    #[test]
+    fn a_helper_belongs_to_its_app() {
+        let app = |path: &str| outermost_app(Path::new(path)).map(|app| app.display().to_string());
+        let helper = "/Applications/Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper";
+        assert_eq!(app(helper), Some("/Applications/Code.app".into()));
+        assert_eq!(
+            app("/Applications/Notes.app/Contents/MacOS/Notes"),
+            Some("/Applications/Notes.app".into())
+        );
+        assert_eq!(app("/usr/sbin/tool"), None);
+        assert_eq!(app("/opt/tool.app"), None);
     }
 }

@@ -289,6 +289,7 @@ fn print_plan(out: &mut impl Write, plan: &Plan, active: &[Item]) -> io::Result<
     for item in &plan.left_out {
         let why = match (item.reason, &item.used_by) {
             (LeftOutReason::NotYours, _) => "belongs to another user or to macOS".to_owned(),
+            (_, Some(program)) if !item.apps.is_empty() => format!("quit {program} to clean this too"),
             (_, Some(program)) => format!("{program} is using it"),
             (_, None) => "in use".to_owned(),
         };

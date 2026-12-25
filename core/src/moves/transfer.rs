@@ -73,7 +73,7 @@ pub(super) fn users_of(folders: &[&Path]) -> Result<Vec<String>> {
     let mut names: Vec<String> = open
         .into_iter()
         .filter(|(_, path)| folders.iter().any(|folder| path.starts_with(folder)))
-        .map(|(program, _)| program)
+        .map(|(program, _)| program.name)
         .collect();
     names.sort();
     names.dedup();

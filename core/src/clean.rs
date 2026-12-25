@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::change;
 pub use crate::change::{SystemTrash, Trash};
-use crate::platform;
+use crate::platform::{self, Program};
 use crate::rules::{About, Category, Class, Label, Rules};
 use crate::scan::{CancelToken, ScanError, ScanOptions, scan};
 use crate::tree::SafeFolder;
@@ -89,6 +89,8 @@ pub struct LeftOut {
     pub reason: LeftOutReason,
     /// The program that uses it.
     pub used_by: Option<String>,
+    /// The running apps that use it. Quitting all of them sets it free.
+    pub apps: Vec<PathBuf>,
 }
 
 /// The preview of a clean, biggest items first.
@@ -252,9 +254,9 @@ pub fn plan(targets: &[PathBuf], home: &Path, cancel: &CancelToken) -> Result<Pl
     let mut left_out: Vec<LeftOut> = Vec::new();
     items.retain(|item| {
         let is_mine = item.path.symlink_metadata().is_ok_and(|meta| meta.uid() == user());
-        let (path, reason, used_by) = match (is_mine, in_use.get(&item.path)) {
+        let (path, reason, users) = match (is_mine, in_use.get(&item.path)) {
             (false, _) => (item.path.clone(), LeftOutReason::NotYours, None),
-            (true, Some(name)) => (unit(&item.path, &rules), LeftOutReason::InUse, Some(name.clone())),
+            (true, Some(users)) => (unit(&item.path, &rules), LeftOutReason::InUse, Some(users.clone())),
             (true, None) => return true,
         };
         // One line for everything that quitting an app would add.
@@ -263,7 +265,11 @@ pub fn plan(targets: &[PathBuf], home: &Path, cancel: &CancelToken) -> Result<Pl
                 same.items += 1;
                 same.allocated += item.allocated;
             }
-            None => left_out.push(LeftOut { path, items: 1, allocated: item.allocated, reason, used_by }),
+            None => {
+                let (used_by, apps) = users.map(|users| (users.name, users.apps)).unzip();
+                let (items, allocated, apps) = (1, item.allocated, apps.unwrap_or_default());
+                left_out.push(LeftOut { path, items, allocated, reason, used_by, apps });
+            }
         }
         false
     });
@@ -331,7 +337,7 @@ pub fn clean(
 
     for (number, item) in items.iter().enumerate() {
         let result = match in_use.get(&item.path) {
-            Some(name) => Err(format!("{name} is using it")),
+            Some(users) => Err(format!("{} is using it", users.name)),
             None => check_again(item, &home, &rules)
                 .and_then(|()| change::trash(&rules, trash, &item.path).map_err(|error| error.to_string())),
         };
@@ -544,22 +550,45 @@ fn unit(path: &Path, rules: &Rules) -> PathBuf {
     path.ancestors().nth(below_app.unwrap_or(0)).unwrap_or(path).to_path_buf()
 }
 
-/// The items that a running program uses, with the name of one program.
-fn users_of(items: &[Item], rules: &Rules) -> Result<HashMap<PathBuf, String>, CleanError> {
+/// Who uses an item now.
+#[derive(Clone)]
+struct Users {
+    /// One of them, by the name people know.
+    name: String,
+    /// Those that are apps. A program without an app can't be quit like one.
+    apps: Vec<PathBuf>,
+}
+
+/// The items that running programs use.
+fn users_of(items: &[Item], rules: &Rules) -> Result<HashMap<PathBuf, Users>, CleanError> {
     if items.is_empty() {
         return Ok(HashMap::new());
     }
     let open = platform::open_files().map_err(CleanError::UseUnknown)?;
     let units: Vec<PathBuf> = items.iter().map(|item| unit(&item.path, rules)).collect();
     let wanted: HashSet<&Path> = units.iter().map(PathBuf::as_path).collect();
-    let mut used: HashMap<&Path, &String> = HashMap::new();
+    let mut programs: HashMap<&Path, Vec<&Program>> = HashMap::new();
     for (program, path) in &open {
         for folder in path.ancestors().filter(|folder| wanted.contains(folder)) {
-            used.entry(folder).or_insert(program);
+            let programs = programs.entry(folder).or_default();
+            if !programs.contains(&program) {
+                programs.push(program);
+            }
         }
     }
+    let users = |programs: &Vec<&Program>| {
+        let mut apps: Vec<PathBuf> =
+            programs.iter().filter_map(|program| platform::app_of(program)).collect();
+        apps.sort();
+        apps.dedup();
+        let app_name = apps.first().and_then(|app| app.file_stem());
+        let name = app_name.map_or(programs[0].name.clone(), |name| name.to_string_lossy().into_owned());
+        Users { name, apps }
+    };
+    let used: HashMap<&Path, Users> =
+        programs.iter().map(|(folder, programs)| (*folder, users(programs))).collect();
     let in_use = items.iter().zip(&units);
-    Ok(in_use.filter_map(|(item, unit)| Some((item.path.clone(), (*used.get(&**unit)?).clone()))).collect())
+    Ok(in_use.filter_map(|(item, unit)| Some((item.path.clone(), used.get(&**unit)?.clone()))).collect())
 }
 
 fn load_history(home: &Path) -> io::Result<Vec<PastClean>> {
