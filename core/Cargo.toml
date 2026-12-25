@@ -1,0 +1,15 @@
+[package]
+name = "hamsterdisk-core"
+description = "Disk scanner and safety rules for HamsterDisk"
+license = "GPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

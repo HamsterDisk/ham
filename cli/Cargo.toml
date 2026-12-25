@@ -1,0 +1,19 @@
+[package]
+name = "hamsterdisk-cli"
+description = "The free ham command: see what fills your disk"
+license = "GPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ham"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+hamsterdisk-core = { path = "../core" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
