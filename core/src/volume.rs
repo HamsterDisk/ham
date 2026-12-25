@@ -57,6 +57,14 @@ impl Mounted {
         self.file_system == "apfs"
     }
 
+    /// macOS keeps small volumes of its own on every Mac, some of them writable.
+    pub fn is_part_of_macos(&self) -> bool {
+        self.mount_point == Path::new("/")
+            || ["/System", "/private/var/vm", "/Volumes/Recovery"]
+                .iter()
+                .any(|folder| self.mount_point.starts_with(folder))
+    }
+
     pub fn is_time_machine(&self) -> bool {
         ["Backups.backupdb", "backup_manifest.plist", ".com.apple.timemachine.donotpresent"]
             .iter()
@@ -130,5 +138,21 @@ fn describe(fs: &libc::statfs) -> Mounted {
         total: fs.f_blocks * block,
         free: fs.f_bavail * block,
         mount_point,
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_volumes_of_macos() {
+        let at = |path: &str| Mounted { mount_point: path.into(), ..mounted_at(Path::new("/")).unwrap() };
+        for path in ["/", "/System/Volumes/Data", "/System/Volumes/Hardware", "/Volumes/Recovery"] {
+            assert!(at(path).is_part_of_macos(), "{path}");
+        }
+        for path in ["/Volumes/SSD", "/Volumes/Recovery 2", "/private/tmp/drive"] {
+            assert!(!at(path).is_part_of_macos(), "{path}");
+        }
     }
 }

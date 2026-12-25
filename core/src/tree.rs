@@ -296,6 +296,28 @@ impl Scan {
         self.rolled = roll_up(&self.dirs);
     }
 
+    /// Shows a folder that was moved to a drive: a link in its place, and the
+    /// original next to it under the name of its backup.
+    pub fn stashed(&mut self, path: &Path, backup: &str, target: &Path) {
+        let Ok(inside) = path.strip_prefix(&*self.dirs[0].name) else { return };
+        let mut id = 0;
+        for name in inside.iter().map(|name| name.to_string_lossy()) {
+            let mut folders = self.dirs[id].children();
+            let child = folders.find(|&id| !self.dirs[id].gone && *self.dirs[id].name == *name);
+            let Some(child) = child else { return };
+            id = child;
+        }
+        if id == 0 {
+            return;
+        }
+        let name = std::mem::replace(&mut self.dirs[id].name, backup.into());
+        let class = self.dirs[id].class;
+        let parent = self.dirs[id].parent as usize;
+        let external = Some(target.to_string_lossy().into());
+        self.dirs[parent].files.push(FileRecord { name, totals: Totals::default(), class, external });
+        self.rolled = roll_up(&self.dirs);
+    }
+
     pub fn folder_count(&self) -> usize {
         self.dirs.len()
     }

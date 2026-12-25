@@ -52,6 +52,9 @@ pub(super) fn check_drive(volume: &Mounted, system: &Mounted) -> Result<()> {
     if volume.mount_point == system.mount_point || volume.container == system.container {
         return refuse("is on the same disk as your home folder, so moving there would free nothing.");
     }
+    if volume.is_part_of_macos() {
+        return refuse("belongs to macOS.");
+    }
     if !volume.is_apfs() || volume.uuid.is_none() {
         return refuse("is not an APFS drive. You can change that in Disk Utility, which erases the drive.");
     }

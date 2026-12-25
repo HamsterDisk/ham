@@ -77,7 +77,7 @@ fn read(text: &str) -> Result<Record> {
 
 /// Held while something changes. Lets go by itself when the program ends, also
 /// when it crashes.
-pub(super) struct Lock(#[allow(dead_code)] File);
+pub(super) struct Lock(File);
 
 impl Lock {
     pub fn take(home: &Path) -> Result<Self> {
@@ -98,5 +98,32 @@ impl Lock {
             error if error.kind() == io::ErrorKind::WouldBlock => Err(MoveError::Busy),
             error => Err(MoveError::io(&path, error)),
         }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that another thread starts at
+        // this moment has a copy of it until it runs, and would keep the lock.
+        // SAFETY: an open file, and plain integer arguments.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that starts at the same moment, such as lsof, holds a copy of
+    /// every open file until it runs. A clone of the file is such a copy.
+    #[test]
+    fn lets_go_even_if_a_starting_program_still_has_the_file() {
+        let home = tempfile::tempdir().unwrap();
+        let lock = Lock::take(home.path()).unwrap();
+        let copy = lock.0.try_clone().unwrap();
+        assert!(matches!(Lock::take(home.path()), Err(MoveError::Busy)));
+        drop(lock);
+        assert!(Lock::take(home.path()).is_ok());
+        drop(copy);
     }
 }
