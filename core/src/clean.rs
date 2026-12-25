@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::change;
 pub use crate::change::{SystemTrash, Trash};
+use crate::moves::{Moves, Record};
 use crate::platform::{self, Program};
 use crate::rules::{About, Category, Class, Label, Rules};
 use crate::scan::{CancelToken, ScanError, ScanOptions, scan};
@@ -115,7 +116,18 @@ pub struct Moved {
     pub trashed_to: PathBuf,
     pub allocated: u64,
     /// Shows that the item in the Trash is still the same one.
-    inode: u64,
+    pub(crate) inode: u64,
+    /// Set for the data of an uninstalled app that was on a drive. `path` is its
+    /// place there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<Box<Record>>,
+}
+
+impl Moved {
+    /// Where the user knows it from.
+    pub fn place(&self) -> &Path {
+        self.record.as_ref().map_or(&self.path, |record| &record.original_path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -124,12 +136,15 @@ pub struct Kept {
     pub reason: String,
 }
 
-/// An earlier clean that can still be undone, at least in part.
+/// An earlier clean or uninstall that can still be undone, at least in part.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PastClean {
     /// When it began, in milliseconds since 1970. Also its name.
     pub id: u64,
     pub moved: Vec<Moved>,
+    /// The app that was uninstalled. `None` for a clean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 impl PastClean {
@@ -185,14 +200,14 @@ impl fmt::Display for CleanError {
             CleanError::Unreadable(path, error) => write!(f, "can't read {}: {error}", path.display()),
             CleanError::NotAFolder(path) => write!(f, "{} is not a file or folder", path.display()),
             CleanError::Cancelled => write!(f, "stopped, nothing was changed"),
-            CleanError::Root => write!(f, "cleaning does not run as root, so run it without sudo"),
+            CleanError::Root => write!(f, "this does not run as root, so run it without sudo"),
             CleanError::UseUnknown(error) => {
                 write!(f, "can't check which items are in use, so nothing was changed: {error}")
             }
             CleanError::NoRecord(error) => {
-                write!(f, "the record for undoing cleans can't be used, so nothing was changed: {error}")
+                write!(f, "the record for undoing can't be used, so nothing was changed: {error}")
             }
-            CleanError::NothingToPutBack => write!(f, "there is no clean to undo"),
+            CleanError::NothingToPutBack => write!(f, "there is nothing to undo"),
         }
     }
 }
@@ -328,12 +343,8 @@ pub fn clean(
         report.free_after = report.free_before;
         return Ok(report);
     }
-    let mut history = load_history(&home).map_err(CleanError::NoRecord)?;
-    let last = history.last().map_or(0, |clean| clean.id);
-    report.id = now().max(last + 1);
-    history.push(PastClean { id: report.id, moved: Vec::new() });
-    // Also proves that the record can be written, before anything is moved.
-    save_history(&home, &history).map_err(CleanError::NoRecord)?;
+    let mut ledger = Ledger::begin(&home, None)?;
+    report.id = ledger.id;
 
     for (number, item) in items.iter().enumerate() {
         let result = match in_use.get(&item.path) {
@@ -344,9 +355,9 @@ pub fn clean(
         match result {
             Ok(trashed_to) => {
                 let (path, allocated) = (item.path.clone(), item.allocated);
-                report.moved.push(Moved { path, trashed_to, allocated, inode: item.identity.1 });
-                history.last_mut().expect("added above").moved.clone_from(&report.moved);
-                if let Err(error) = save_history(&home, &history) {
+                let moved = Moved { path, trashed_to, allocated, inode: item.identity.1, record: None };
+                report.moved.push(moved.clone());
+                if let Err(error) = ledger.add(moved) {
                     // Moving more without a way back would break the promise.
                     let rest = items[number + 1..].iter();
                     report.kept.extend(rest.map(|item| Kept {
@@ -364,7 +375,31 @@ pub fn clean(
     Ok(report)
 }
 
-/// The cleans that can still be undone, the latest last. Items that are no longer
+/// Writes down what goes to the Trash, item by item, so that it can come back.
+pub(crate) struct Ledger {
+    home: PathBuf,
+    history: Vec<PastClean>,
+    pub id: u64,
+}
+
+impl Ledger {
+    /// Also proves that the record can be written, before anything is moved.
+    pub fn begin(home: &Path, app: Option<String>) -> Result<Self, CleanError> {
+        let mut history = load_history(home).map_err(CleanError::NoRecord)?;
+        let last = history.last().map_or(0, |clean| clean.id);
+        let id = now().max(last + 1);
+        history.push(PastClean { id, moved: Vec::new(), app });
+        save_history(home, &history).map_err(CleanError::NoRecord)?;
+        Ok(Ledger { home: home.to_path_buf(), history, id })
+    }
+
+    pub fn add(&mut self, moved: Moved) -> io::Result<()> {
+        self.history.last_mut().expect("added at the start").moved.push(moved);
+        save_history(&self.home, &self.history)
+    }
+}
+
+/// The cleans and uninstalls that can still be undone, the latest last. Items that are no longer
 /// in the Trash are left out.
 pub fn history(home: &Path) -> Result<Vec<PastClean>, CleanError> {
     let mut history = load_history(&resolve(home)?).map_err(CleanError::NoRecord)?;
@@ -375,14 +410,14 @@ pub fn history(home: &Path) -> Result<Vec<PastClean>, CleanError> {
     Ok(history)
 }
 
-/// Undoes a clean, or the latest one: moves its items from the Trash to where they
+/// Undoes a clean or an uninstall, or the latest clean: moves its items from the Trash to where they
 /// were. Never replaces anything that is there now.
 pub fn put_back(home: &Path, id: Option<u64>) -> Result<Report, CleanError> {
     refuse_root()?;
     let home = resolve(home)?;
     let rules = Rules::new(&home);
     let mut history = load_history(&home).map_err(CleanError::NoRecord)?;
-    let can_undo = |clean: &PastClean| clean.moved.iter().any(is_in_trash);
+    let can_undo = |clean: &PastClean| clean.app.is_none() && clean.moved.iter().any(is_in_trash);
     let past = match id {
         Some(id) => history.iter_mut().find(|clean| clean.id == id),
         None => history.iter_mut().rev().find(|clean| can_undo(clean)),
@@ -392,12 +427,35 @@ pub fn put_back(home: &Path, id: Option<u64>) -> Result<Report, CleanError> {
 
     let free = || volume(&home).map_or(0, |volume| volume.free);
     let mut report = Report { id: past.id, free_before: free(), ..Report::default() };
-    for moved in std::mem::take(&mut past.moved) {
-        match put_one_back(&moved, &rules) {
+    // No other program may move folders while an app gets its data back.
+    let moves = match past.app {
+        Some(_) => Some(Moves::new(&home).map_err(|error| CleanError::NoRecord(io::Error::other(error)))?),
+        None => None,
+    };
+    let lock = moves.as_ref().map(Moves::lock).transpose();
+    let _lock = lock.map_err(|error| CleanError::NoRecord(io::Error::other(error)))?;
+    // The last one first: a link to a drive needs the folder that it was in.
+    let mut left = Vec::new();
+    for moved in std::mem::take(&mut past.moved).into_iter().rev() {
+        let result = match (&moved.record, &moves) {
+            (Some(record), Some(moves)) => put_back_on_drive(&moved, record, &rules, moves),
+            _ => put_one_back(&moved, &rules),
+        };
+        match result {
             Ok(()) => report.moved.push(moved),
             Err(reason) => {
-                report.kept.push(Kept { path: moved.path.clone(), reason });
-                past.moved.push(moved);
+                report.kept.push(Kept { path: moved.place().to_path_buf(), reason });
+                left.push(moved);
+            }
+        }
+    }
+    left.reverse();
+    past.moved = left;
+    if let Some(moves) = &moves {
+        // What waited for its drive never went away, so it only needs its link.
+        for (record, result) in moves.take_back_waiting(past.id) {
+            if let Err(error) = result {
+                report.kept.push(Kept { path: record.original_path, reason: error.to_string() });
             }
         }
     }
@@ -408,10 +466,35 @@ pub fn put_back(home: &Path, id: Option<u64>) -> Result<Report, CleanError> {
 
 /// Also true if macOS won't say, so that nothing is forgotten by mistake.
 fn is_in_trash(moved: &Moved) -> bool {
-    match moved.trashed_to.symlink_metadata() {
+    let trashed_to = match &moved.record {
+        // On a drive that is away, it may still be there.
+        Some(record) => match record.now_at(&moved.trashed_to) {
+            Some(path) => path,
+            None => return true,
+        },
+        None => moved.trashed_to.clone(),
+    };
+    match trashed_to.symlink_metadata() {
         Ok(meta) => meta.ino() == moved.inode,
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
+}
+
+/// Puts the data of an app back on its drive, and the link to it in its old place.
+fn put_back_on_drive(moved: &Moved, record: &Record, rules: &Rules, moves: &Moves) -> Result<(), String> {
+    let on_drive = |path: &Path| {
+        record.now_at(path).ok_or_else(|| format!("connect the drive {} first", record.volume_name))
+    };
+    let there = Moved {
+        path: on_drive(&moved.path)?,
+        trashed_to: on_drive(&moved.trashed_to)?,
+        record: None,
+        ..moved.clone()
+    };
+    let link_target = on_drive(&record.link_target)?;
+    moves.can_take_back(record).map_err(|error| error.to_string())?;
+    put_one_back(&there, rules)?;
+    moves.take_back(Record { link_target, ..record.clone() }).map_err(|error| error.to_string())
 }
 
 fn put_one_back(moved: &Moved, rules: &Rules) -> Result<(), String> {
@@ -605,7 +688,7 @@ fn load_history(home: &Path) -> io::Result<Vec<PastClean>> {
     let Some(text) = read(OLD_RECORD)? else { return Ok(Vec::new()) };
     let time = fs::metadata(home.join(OLD_RECORD))?.mtime();
     let moved = serde_json::from_slice(&text)?;
-    Ok(vec![PastClean { id: u64::try_from(time).unwrap_or(0) * 1000, moved }])
+    Ok(vec![PastClean { id: u64::try_from(time).unwrap_or(0) * 1000, moved, app: None }])
 }
 
 /// Replaces the record in one step, so that a crash never leaves half of one.
@@ -623,7 +706,7 @@ fn now() -> u64 {
     since.map_or(0, |time| time.as_millis() as u64)
 }
 
-fn resolve(path: &Path) -> Result<PathBuf, CleanError> {
+pub(crate) fn resolve(path: &Path) -> Result<PathBuf, CleanError> {
     path.canonicalize().map_err(|error| CleanError::Unreadable(path.to_path_buf(), error))
 }
 
@@ -632,6 +715,6 @@ pub(crate) fn user() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn refuse_root() -> Result<(), CleanError> {
+pub(crate) fn refuse_root() -> Result<(), CleanError> {
     if user() == 0 { Err(CleanError::Root) } else { Ok(()) }
 }

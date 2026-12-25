@@ -1,5 +1,6 @@
 mod grew;
 mod moving;
+mod uninstall;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
@@ -61,10 +62,12 @@ enum Command {
         /// Put the items of a clean back: the last one, or one from --history
         #[arg(long, value_name = "NUMBER", num_args = 0..=1, conflicts_with_all = ["dry_run", "yes"])]
         undo: Option<Option<u64>>,
-        /// List the cleans that can still be undone
+        /// List the cleans and uninstalls that can still be undone
         #[arg(long, conflicts_with_all = ["paths", "dry_run", "yes", "undo"])]
         history: bool,
     },
+    /// Move an app and what it left on your disk to the Trash. Shows the list and asks first.
+    Uninstall(uninstall::Uninstall),
     /// Move a folder to an external SSD. It keeps working from its old place. (Beta)
     Stash(moving::Stash),
     /// Move a folder back from the SSD. (Beta)
@@ -80,7 +83,13 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let command = Cli::parse().command;
+    if !matches!(command, Command::Uninstall(_)) {
+        // Neither a program nor somebody who wants JSON can answer.
+        let is_watched = io::stdin().is_terminal() && io::stdout().is_terminal();
+        uninstall::remind(is_watched && env::args().all(|option| option != "--json"));
+    }
+    let result = match command {
         Command::Scan { path, depth, top, deep, json } => {
             run_scan(path, depth, top, deep, json).map(|()| true)
         }
@@ -88,6 +97,7 @@ fn main() -> ExitCode {
         Command::Clean { undo: Some(id), .. } => run_undo(id),
         Command::Clean { history: true, .. } => run_history(),
         Command::Clean { paths, dry_run, yes, active, .. } => run_clean(paths, dry_run, yes, active),
+        Command::Uninstall(options) => uninstall::uninstall(options),
         Command::Stash(options) => moving::stash(options),
         Command::Fetch(options) => moving::fetch(options),
         Command::Status { json } => moving::status(json),
@@ -213,20 +223,24 @@ fn run_history() -> Result<bool, Box<dyn std::error::Error>> {
     let history = history(&home)?;
     let mut out = io::stdout().lock();
     for past in &history {
+        let (what, command) = match &past.app {
+            Some(app) => (format!("Uninstalled {app}, "), "uninstall"),
+            None => (String::new(), "clean"),
+        };
         writeln!(
             out,
-            "{}  {}, {}. To undo: ham clean --undo {}",
+            "{}  {what}{}, {}. To undo: ham {command} --undo {}",
             past.when(),
             items(past.moved.len()),
             human(past.allocated()),
             past.id
         )?;
         for moved in &past.moved {
-            writeln!(out, "  {}", moved.path.display())?;
+            writeln!(out, "  {}", moved.place().display())?;
         }
     }
     if history.is_empty() {
-        writeln!(out, "There is no clean to undo.")?;
+        writeln!(out, "There is nothing to undo.")?;
     }
     Ok(true)
 }

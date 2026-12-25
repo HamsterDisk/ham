@@ -37,6 +37,16 @@ impl Store {
             ) STRICT",
             [],
         )?;
+        // Moved folders of uninstalled apps, until their drive is there.
+        database.execute(
+            "CREATE TABLE IF NOT EXISTS waiting (
+                move_id TEXT PRIMARY KEY,
+                app TEXT NOT NULL,
+                uninstall INTEGER NOT NULL,
+                record TEXT NOT NULL
+            ) STRICT",
+            [],
+        )?;
         Ok(Store(database))
     }
 
@@ -57,12 +67,55 @@ impl Store {
     }
 
     pub fn save(&self, record: &Record) -> Result<()> {
-        let text = serde_json::to_string(record).map_err(|error| MoveError::Record(error.to_string()))?;
+        let text = write(record)?;
         self.0.execute(
             "INSERT INTO moves (move_id, original_path, record) VALUES (?1, ?2, ?3)
              ON CONFLICT (move_id) DO UPDATE SET record = excluded.record",
             params![record.move_id, record.original_path.to_string_lossy(), text],
         )?;
+        Ok(())
+    }
+
+    /// Takes a record off the list of moved folders in one step, so that a crash
+    /// never leaves it on both lists or on none.
+    pub fn set_aside(&mut self, record: &Record, app: &str, uninstall: u64) -> Result<()> {
+        let text = write(record)?;
+        let change = self.0.transaction()?;
+        change.execute("DELETE FROM moves WHERE move_id = ?1", [&record.move_id])?;
+        change.execute(
+            "INSERT INTO waiting (move_id, app, uninstall, record) VALUES (?1, ?2, ?3, ?4)",
+            params![record.move_id, app, uninstall as i64, text],
+        )?;
+        Ok(change.commit()?)
+    }
+
+    /// The reverse. Also works for a record that is on neither list.
+    pub fn take_back(&mut self, record: &Record) -> Result<()> {
+        let text = write(record)?;
+        let change = self.0.transaction()?;
+        change.execute("DELETE FROM waiting WHERE move_id = ?1", [&record.move_id])?;
+        change.execute(
+            "INSERT INTO moves (move_id, original_path, record) VALUES (?1, ?2, ?3)",
+            params![record.move_id, record.original_path.to_string_lossy(), text],
+        )?;
+        Ok(change.commit()?)
+    }
+
+    /// The app, the number of its uninstall, and the record.
+    pub fn waiting(&self) -> Result<Vec<(String, u64, Record)>> {
+        let mut query = self.0.prepare("SELECT app, uninstall, record FROM waiting ORDER BY uninstall")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64, row.get::<_, String>(2)?))
+        })?;
+        rows.map(|row| {
+            let (app, uninstall, text) = row?;
+            Ok((app, uninstall, read(&text)?))
+        })
+        .collect()
+    }
+
+    pub fn stop_waiting(&self, id: &str) -> Result<()> {
+        self.0.execute("DELETE FROM waiting WHERE move_id = ?1", [id])?;
         Ok(())
     }
 
@@ -72,13 +125,17 @@ impl Store {
     }
 }
 
+fn write(record: &Record) -> Result<String> {
+    serde_json::to_string(record).map_err(|error| MoveError::Record(error.to_string()))
+}
+
 fn read(text: &str) -> Result<Record> {
     serde_json::from_str(text).map_err(|error| MoveError::Record(error.to_string()))
 }
 
 /// Held while something changes. Lets go by itself when the program ends, also
 /// when it crashes.
-pub(super) struct Lock(File);
+pub(crate) struct Lock(File);
 
 impl Lock {
     pub fn take(home: &Path) -> Result<Self> {

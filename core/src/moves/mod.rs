@@ -8,6 +8,7 @@
 mod allowed;
 mod copy;
 mod npm;
+mod remove;
 mod repair;
 pub(crate) mod store;
 mod transfer;
@@ -24,6 +25,7 @@ use crate::fingerprint::Fingerprint;
 use crate::rules::Rules;
 use crate::volume::{Mounted, mounted, mounted_at};
 
+pub use remove::Waiting;
 pub use repair::{Candidate, Side, Status};
 pub use transfer::MovePlan;
 
@@ -258,9 +260,9 @@ type Volumes = Box<dyn Fn() -> io::Result<Vec<Mounted>> + Send + Sync>;
 
 /// The moved folders of one user.
 pub struct Moves {
-    home: PathBuf,
-    rules: Rules,
-    trash: Box<dyn Trash>,
+    pub(crate) home: PathBuf,
+    pub(crate) rules: Rules,
+    pub(crate) trash: Box<dyn Trash>,
     volumes: Volumes,
 }
 
@@ -280,6 +282,10 @@ impl Moves {
 
     /// Every folder that is moved, or on its way.
     pub fn records(&self) -> Result<Vec<Record>> {
+        // Only looking must not make a list for people who never moved anything.
+        if !self.has_list() {
+            return Ok(Vec::new());
+        }
         store::Store::open(&self.home)?.all()
     }
 

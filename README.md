@@ -3,12 +3,12 @@
 See what fills your Mac's disk, from the command line.
 
 `ham` is the free, open-source tool behind HamsterDisk. It scans, shows what grew,
-moves what can be rebuilt to the Trash, and moves folders to an external SSD
+moves what can be rebuilt to the Trash, uninstalls apps with what they left behind, and moves folders to an external SSD
 so that they keep working from their old place.
 
 | Folder | What it is |
 |---|---|
-| `core` | Rust library: scanner, safety rules, cleaning, moving and growth |
+| `core` | Rust library: scanner, safety rules, cleaning, uninstalling, moving and growth |
 | `cli` | The `ham` command, built on `core` |
 
 ## Build and run
@@ -65,6 +65,35 @@ too and can't rebuild them. Items that a program is using are left out, and so
 are all caches in the data folder of an app that is running. `ham` names those apps, so you
 can quit them and run it again. It never quits an app itself. Every item is
 checked again right before it is moved. Space is freed when you empty the Trash.
+
+## Uninstall an app
+
+```bash
+ham uninstall "Some App" --dry-run      # show the app and everything it left behind
+ham uninstall "Some App"                # the same, then ask, then move to the Trash
+ham uninstall "Some App" --also <path>  # also an item that has no tick
+ham uninstall "Some App" --keep <path>  # leave an item where it is
+ham uninstall --undo                    # put the last app and its data back
+ham uninstall --waiting                 # decide about data that waited for its drive
+```
+
+Name the app as in Finder, by its bundle ID, or by its path. An app that is in the Trash
+already works too: then only what it left behind is listed.
+
+- Items with the bundle ID of the app, or of a part of it, are ticked. This includes app
+  data, so read the list first. It says for each kind what is lost.
+- Items where only the name or the start of the ID fits are shown without a tick.
+- What another installed app uses too stays. So does everything if there is a second copy
+  of the app.
+- `~/Library/Containers`, `~/Library/Group Containers` and the rest of the "never touch"
+  list stay. They are listed, so that you can remove them in Finder.
+- The app has to quit first. `ham` never quits it.
+- Apps from the App Store and from installers may belong to an administrator. Then move
+  the app to the Trash in Finder, and run `ham uninstall` for the rest.
+
+If the app has data that `ham stash` moved to a drive, that goes to the Trash of the drive.
+If the drive is not connected, the data waits, and `ham` asks you again when you run it with
+the drive connected.
 
 ## Move to an SSD (beta)
 

@@ -285,6 +285,11 @@ impl Scan {
         self.complete && self.rolled[0].label == Label::Safe
     }
 
+    /// True if anything in the scanned folder is on the "never touch" list.
+    pub(crate) fn holds_protected(&self) -> bool {
+        self.rolled[0].label == Label::DontTouch
+    }
+
     /// The outermost folders that are Safe as a whole. A folder for which `keeps`
     /// is true is opened instead, and listed second.
     pub(crate) fn safe_folders(&self, keeps: &dyn Fn(&Path) -> bool) -> (Vec<SafeFolder>, Vec<PathBuf>) {

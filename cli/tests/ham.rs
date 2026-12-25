@@ -104,28 +104,35 @@ fn cleans_and_undoes() {
     assert!(undone.status.success() && back);
 }
 
+#[cfg(target_os = "macos")]
+struct Mounted(std::path::PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.0).status();
+    }
+}
+
+/// A new disk image, mounted in `base`.
+#[cfg(target_os = "macos")]
+fn mount(base: &std::path::Path, name: &str) -> Mounted {
+    let (image, at) = (base.join(format!("{name}.sparseimage")), base.join(name));
+    fs::create_dir(&at).unwrap();
+    let create = ["create", "-quiet", "-type", "SPARSE", "-size", "100m", "-fs", "APFS", "-volname", name];
+    assert!(Command::new("hdiutil").args(create).arg(&image).status().unwrap().success());
+    let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint"];
+    assert!(Command::new("hdiutil").args(attach).arg(&at).arg(&image).status().unwrap().success());
+    Mounted(at)
+}
+
 /// A home folder and a drive, each on its own disk image.
 #[test]
 #[cfg(target_os = "macos")]
 fn stashes_and_fetches() {
-    struct Mounted(std::path::PathBuf);
-    impl Drop for Mounted {
-        fn drop(&mut self) {
-            let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.0).status();
-        }
-    }
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
-    let mount = |name: &str| {
-        let (image, at) = (base.join(format!("{name}.sparseimage")), base.join(name));
-        fs::create_dir(&at).unwrap();
-        let create =
-            ["create", "-quiet", "-type", "SPARSE", "-size", "100m", "-fs", "APFS", "-volname", name];
-        assert!(Command::new("hdiutil").args(create).arg(&image).status().unwrap().success());
-        let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint"];
-        assert!(Command::new("hdiutil").args(attach).arg(&at).arg(&image).status().unwrap().success());
-        Mounted(at)
-    };
+    let mount = |name: &str| mount(&base, name);
     let (system, ssd) = (mount("System"), mount("My SSD"));
     let home = system.0.join("home");
     let folder = home.join("My film");
@@ -205,4 +212,64 @@ fn shows_what_grew() {
     let json = ham(home.path(), &["grew", "--json"]).stdout;
     let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(json["report"]["grown"][0]["label"], "safe");
+}
+
+/// The home folder is on a disk image, so the real Trash is out of reach.
+#[test]
+#[cfg(target_os = "macos")]
+fn uninstalls_an_app_and_puts_it_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let system = mount(&temp.path().canonicalize().unwrap(), "System");
+    let home = system.0.join("home");
+    let write = |path: &str, text: &str| {
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let id = "org.example.hamtest.Paper";
+    let info = format!(
+        "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"
+    );
+    write("Applications/Hamtest Paper.app/Contents/Info.plist", &info);
+    let app = home.join("Applications/Hamtest Paper.app");
+    let settings = write(&format!("Library/Preferences/{id}.plist"), "x");
+    let cache = write(&format!("Library/Caches/{id}/x"), "x").parent().unwrap().to_owned();
+    let by_name = write("Library/Logs/Hamtest Paper/x", "x").parent().unwrap().to_owned();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ham"))
+            .env("HOME", &home)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap()).concat();
+        (output.status.success(), text)
+    };
+
+    let (done, text) = run(&["uninstall", "hamtest paper", "--dry-run"]);
+    assert!(done && text.contains("3 items ticked."), "{text}");
+    let line = text.lines().find(|line| line.contains("Library/Logs")).unwrap();
+    assert!(line.starts_with("[ ]") && line.ends_with("only the name fits"), "{text}");
+    assert!(text.contains("starts with its standard settings"), "{text}");
+    let (done, text) = run(&["uninstall", id]);
+    assert!(!done && text.contains("nothing was changed"), "{text}");
+    let (done, text) = run(&["uninstall", id, "--yes", "--also", "/tmp/other"]);
+    assert!(!done && text.contains("not in the list"), "{text}");
+    assert!(app.exists() && settings.exists() && cache.exists() && by_name.exists());
+
+    let options = ["--yes", "--also", by_name.to_str().unwrap(), "--keep", settings.to_str().unwrap()];
+    let (done, text) = run(&[&["uninstall", app.to_str().unwrap()], &options[..]].concat());
+    assert!(done && text.contains("Moved 3 items"), "{text}");
+    assert!(!app.exists() && !cache.exists() && !by_name.exists() && settings.exists());
+    let (_, text) = run(&["clean", "--history"]);
+    assert!(text.contains("Uninstalled Hamtest Paper, 3 items"), "{text}");
+    assert!(text.contains("ham uninstall --undo "), "{text}");
+    // Only for cleans.
+    assert!(!run(&["clean", "--undo"]).0);
+    let (done, text) = run(&["uninstall", "--undo"]);
+    assert!(done && text.contains("Put 3 items"), "{text}");
+    assert!(app.exists() && cache.exists() && by_name.exists());
+    let (done, text) = run(&["uninstall", "--waiting"]);
+    assert!(done && text.contains("No data"), "{text}");
 }

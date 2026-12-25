@@ -14,7 +14,7 @@ use hamsterdisk_core::size::human;
 
 use crate::ask;
 
-type Outcome = Result<bool, Box<dyn Error>>;
+pub type Outcome = Result<bool, Box<dyn Error>>;
 
 #[derive(Args)]
 pub struct Stash {
@@ -104,7 +104,7 @@ fn find(moves: &Moves, folder: &Path) -> Result<Record, Box<dyn Error>> {
 }
 
 /// False if the user says no. Fails if nobody can answer.
-fn agreed(yes: bool, question: &str) -> Result<bool, Box<dyn Error>> {
+pub fn agreed(yes: bool, question: &str) -> Result<bool, Box<dyn Error>> {
     if yes {
         return Ok(true);
     }

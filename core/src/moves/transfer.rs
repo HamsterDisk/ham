@@ -92,7 +92,7 @@ fn lasting_users_of(folders: &[&Path]) -> Result<Vec<String>> {
     users_of(folders)
 }
 
-fn refuse_if_used(folders: &[&Path]) -> Result<()> {
+pub(super) fn refuse_if_used(folders: &[&Path]) -> Result<()> {
     let programs = lasting_users_of(folders)?;
     if programs.is_empty() { Ok(()) } else { Err(MoveError::InUse(programs)) }
 }

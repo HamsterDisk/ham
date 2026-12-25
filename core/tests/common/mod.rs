@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use hamsterdisk_core::CancelToken;
 use hamsterdisk_core::change::Trash;
 use hamsterdisk_core::moves::{MoveError, Moves, Progress, Record};
+use hamsterdisk_core::uninstall::{Places, Uninstaller};
 use hamsterdisk_core::volume::{Mounted, mounted};
 use tempfile::TempDir;
 
@@ -132,6 +133,34 @@ impl World {
         self.home.join(name)
     }
 
+    /// A made-up app in this world's own Applications folder.
+    pub fn app(&self, name: &str, id: &str) -> PathBuf {
+        self.app_at(&self.system.mount.join("Applications"), name, id)
+    }
+
+    pub fn app_at(&self, folder: &Path, name: &str, id: &str) -> PathBuf {
+        let app = folder.join(format!("{name}.app"));
+        bundle(&app, name, id);
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join("Contents/MacOS").join(name), noise(50_000, 1)).unwrap();
+        app
+    }
+
+    /// Knows only this world's apps, so real ones stay out of the tests.
+    pub fn uninstaller(&self) -> Uninstaller {
+        let places = Places {
+            apps: vec![
+                self.system.mount.join("Applications"),
+                self.home.join("Applications"),
+                // Where Spotlight finds the helpers of apps.
+                self.home.join("Library/Application Support"),
+            ],
+            library: self.system.mount.join("Library"),
+            spotlight: false,
+        };
+        Uninstaller::with(self.moves(), places)
+    }
+
     pub fn try_stash(&self, folder: &Path) -> Result<Record, MoveError> {
         let moves = self.moves();
         let plan = moves.plan(folder, &self.ssd.mount, &CancelToken::default())?;
@@ -149,9 +178,41 @@ impl World {
         self.record(&record.move_id)
     }
 
+    /// Pretends that a moved folder was moved from another place, one that can't
+    /// move yet.
+    pub fn replace_place(&self, from: &Path, to: &Path) {
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(from, to).unwrap();
+        let mut record =
+            self.moves().records().unwrap().into_iter().find(|record| record.original_path == from).unwrap();
+        record.original_path = to.to_path_buf();
+        let database = self.home.join("Library/Application Support/HamsterDisk/moves.db");
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .execute(
+                "UPDATE moves SET original_path = ?1, record = ?2 WHERE move_id = ?3",
+                [to.to_str().unwrap(), &serde_json::to_string(&record).unwrap(), &record.move_id],
+            )
+            .unwrap();
+    }
+
     pub fn record(&self, id: &str) -> Record {
         self.moves().records().unwrap().into_iter().find(|record| record.move_id == id).unwrap()
     }
+}
+
+/// The least that makes a folder an app, or a part of one.
+pub fn bundle(path: &Path, name: &str, id: &str) {
+    fs::create_dir_all(path.join("Contents")).unwrap();
+    let info = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{id}</string>
+<key>CFBundleName</key><string>{name}</string>
+<key>CFBundleShortVersionString</key><string>1.2</string>
+</dict></plist>"#
+    );
+    fs::write(path.join("Contents/Info.plist"), info).unwrap();
 }
 
 /// Knows only the drives below `base`, so real ones stay out of the tests.

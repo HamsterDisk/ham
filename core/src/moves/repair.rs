@@ -75,14 +75,14 @@ pub enum Side {
 
 /// What is at the old place of a moved folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(super) enum Place {
     Nothing,
     OurLink,
     Folder,
     Other,
 }
 
-enum Found {
+pub(super) enum Found {
     One(PathBuf),
     Several(Vec<Candidate>),
     Nothing,
@@ -174,7 +174,7 @@ impl Moves {
         Ok((status, place))
     }
 
-    fn place(&self, record: &Record) -> Result<Place> {
+    pub(super) fn place(&self, record: &Record) -> Result<Place> {
         if record.method == Method::ToolSetting {
             // A folder that the tool left at the default place is in nobody's way.
             return Ok(match npm::get(&self.home)? {
@@ -201,7 +201,7 @@ impl Moves {
 
     /// Looks for the folder: first where it was, then by bookmark, by ID file, and
     /// by what is in it.
-    fn find(&self, record: &Record, volumes: &[Mounted]) -> Found {
+    pub(super) fn find(&self, record: &Record, volumes: &[Mounted]) -> Found {
         let same = volumes.iter().find(|volume| volume.uuid.as_ref() == Some(&record.volume_uuid));
         if let Some(volume) = same {
             let path = volume.mount_point.join(&record.target_path);
