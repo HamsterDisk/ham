@@ -168,29 +168,35 @@ fn outermost_app(path: &std::path::Path) -> Option<std::path::PathBuf> {
     path.ancestors().skip(1).filter(is_app).last().map(Into::into)
 }
 
-/// The files and folders this user's programs have open.
+/// The files and folders this user's programs have open. Leaves out the helpers
+/// this program starts: until they run, they hold copies of our own open files.
 pub fn open_files() -> std::io::Result<Vec<(Program, std::path::PathBuf)>> {
     use std::io::Error;
     // SAFETY: always succeeds and has no arguments.
     let user = unsafe { libc::geteuid() }.to_string();
     let output = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-w", "-n", "-P", "-F", "pcn", "-u", &user])
+        .args(["-w", "-n", "-P", "-F", "pRcn", "-u", &user])
         // Otherwise lsof escapes letters outside ASCII.
         .env("LC_ALL", "en_US.UTF-8")
         .output()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let me = std::process::id().to_string();
     let mut found_me = false;
+    let mut is_our_child = false;
     let mut program = Program { id: 0, name: String::new() };
     let mut files = Vec::new();
     for line in text.lines() {
         match line.split_at_checked(1) {
             Some(("p", id)) => {
                 found_me |= id == me;
+                is_our_child = false;
                 program.id = id.parse().unwrap_or(0);
             }
+            Some(("R", parent)) => is_our_child = parent == me,
             Some(("c", name)) => program.name = name.to_owned(),
-            Some(("n", path)) if path.starts_with('/') => files.push((program.clone(), path.into())),
+            Some(("n", path)) if path.starts_with('/') && !is_our_child => {
+                files.push((program.clone(), path.into()))
+            }
             _ => {}
         }
     }
@@ -413,5 +419,23 @@ mod tests {
         );
         assert_eq!(app("/usr/sbin/tool"), None);
         assert_eq!(app("/opt/tool.app"), None);
+    }
+
+    /// A program that this one starts holds copies of our open files until it
+    /// runs, which can take seconds on a busy Mac. That is not someone using them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_files_leaves_out_what_our_own_children_inherit() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().canonicalize().unwrap().join("file");
+        std::fs::write(&path, "x").unwrap();
+        let users = || super::open_files().unwrap().into_iter().filter(|(_, open)| *open == path).count();
+        let file = std::fs::File::open(&path).unwrap();
+        assert_eq!(users(), 1);
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").stdin(file).spawn().unwrap();
+        let left = users();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(left, 0);
     }
 }
