@@ -99,3 +99,69 @@ fn cleans_and_undoes() {
     assert!(text.contains("Moved 1 item (3.0 MB) to the Trash."), "{text}");
     assert!(undone.status.success() && back);
 }
+
+/// A home folder and a drive, each on its own disk image.
+#[test]
+#[cfg(target_os = "macos")]
+fn stashes_and_fetches() {
+    struct Mounted(std::path::PathBuf);
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.0).status();
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let mount = |name: &str| {
+        let (image, at) = (base.join(format!("{name}.sparseimage")), base.join(name));
+        fs::create_dir(&at).unwrap();
+        let create =
+            ["create", "-quiet", "-type", "SPARSE", "-size", "100m", "-fs", "APFS", "-volname", name];
+        assert!(Command::new("hdiutil").args(create).arg(&image).status().unwrap().success());
+        let attach = ["attach", "-quiet", "-nobrowse", "-mountpoint"];
+        assert!(Command::new("hdiutil").args(attach).arg(&at).arg(&image).status().unwrap().success());
+        Mounted(at)
+    };
+    let (system, ssd) = (mount("System"), mount("My SSD"));
+    let home = system.0.join("home");
+    let folder = home.join("My film");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("film"), vec![7; 3_000_000]).unwrap();
+    let (place, drive) = (folder.to_str().unwrap(), ssd.0.to_str().unwrap());
+    let run = |args: &[&str]| {
+        let output = ham(&home, args);
+        let text = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap()).concat();
+        (output.status.success(), text)
+    };
+
+    let (done, text) = run(&["stash", place, "--to", drive, "--dry-run"]);
+    assert!(done && text.contains("3.0 MB in 1 files"), "{text}");
+    assert!(!folder.is_symlink());
+    let (done, text) = run(&["stash", place, "--to", drive, "--yes"]);
+    assert!(done && text.contains("every file was checked"), "{text}");
+    assert!(folder.is_symlink() && folder.join("film").exists());
+    let (done, text) = run(&["status"]);
+    assert!(done && text.contains("Connected.") && text.contains("ham stash --confirm '"), "{text}");
+    let (done, text) = run(&["stash", place, "--confirm", "--yes"]);
+    assert!(done && text.contains("for good"), "{text}");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+
+    assert!(
+        Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&ssd.0).status().unwrap().success()
+    );
+    let (well, text) = run(&["repair"]);
+    assert!(!well && text.contains("The drive is not connected."), "{text}");
+    let again = ["attach", "-quiet", "-nobrowse", "-mountpoint"];
+    let image = base.join("My SSD.sparseimage");
+    assert!(Command::new("hdiutil").args(again).arg(&ssd.0).arg(&image).status().unwrap().success());
+    let (well, text) = run(&["repair"]);
+    assert!(well && text.contains("Connected."), "{text}");
+
+    let (done, text) = run(&["fetch", place, "--yes"]);
+    assert!(done, "{text}");
+    assert!(!folder.is_symlink() && folder.join("film").exists());
+    let (done, text) = run(&["fetch", place, "--confirm", "--yes"]);
+    assert!(done, "{text}");
+    let (_, text) = run(&["status"]);
+    assert!(text.contains("No folders are moved"), "{text}");
+}

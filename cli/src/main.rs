@@ -1,3 +1,5 @@
+mod moving;
+
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
@@ -51,6 +53,18 @@ enum Command {
         #[arg(long, conflicts_with_all = ["paths", "dry_run", "yes"])]
         undo: bool,
     },
+    /// Move a folder to an external SSD. It keeps working from its old place. (Beta)
+    Stash(moving::Stash),
+    /// Move a folder back from the SSD. (Beta)
+    Fetch(moving::Fetch),
+    /// Show the moved folders, and whether they can be reached
+    Status {
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reconnect moved folders after their drive was away
+    Repair(moving::Repair),
 }
 
 fn main() -> ExitCode {
@@ -60,6 +74,10 @@ fn main() -> ExitCode {
         }
         Command::Clean { undo: true, .. } => run_undo(),
         Command::Clean { paths, dry_run, yes, .. } => run_clean(paths, dry_run, yes),
+        Command::Stash(options) => moving::stash(options),
+        Command::Fetch(options) => moving::fetch(options),
+        Command::Status { json } => moving::status(json),
+        Command::Repair(options) => moving::repair(options),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -138,11 +156,8 @@ fn run_clean(paths: Vec<PathBuf>, dry_run: bool, yes: bool) -> Result<bool, Box<
         if !io::stdin().is_terminal() {
             return Err("nothing was moved. Add --yes to move these without being asked".into());
         }
-        print!("\nMove {} to the Trash? [y/N] ", items(plan.items.len()));
-        io::stdout().flush()?;
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer)?;
-        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        println!();
+        if !ask(&format!("Move {} to the Trash?", items(plan.items.len())))? {
             println!("Nothing was moved.");
             return Ok(true);
         }
@@ -218,6 +233,14 @@ fn print_kept(out: &mut impl Write, report: &Report) -> io::Result<()> {
 
 fn print_free_space(out: &mut impl Write, report: &Report) -> io::Result<()> {
     writeln!(out, "Free space: {} before, {} now.", human(report.free_before), human(report.free_after))
+}
+
+fn ask(question: &str) -> io::Result<bool> {
+    print!("{question} [y/N] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 fn items(count: usize) -> String {

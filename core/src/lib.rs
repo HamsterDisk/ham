@@ -1,9 +1,12 @@
-//! The free, open part of HamsterDisk: the disk scanner, the safety rules and
-//! cleaning.
+//! The free, open part of HamsterDisk: the disk scanner, the safety rules,
+//! cleaning, and moving folders to another drive.
 //!
-//! Only the `clean` module changes anything on disk.
+//! All deletes, renames and links go through the `change` module.
 
+pub mod change;
 pub mod clean;
+pub mod fingerprint;
+pub mod moves;
 mod platform;
 pub mod rules;
 pub mod scan;

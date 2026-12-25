@@ -1,7 +1,6 @@
 //! Cleaning: moving Safe items to the Trash, and putting them back.
 //!
-//! This is the only module that changes anything on disk. It never deletes: an
-//! item that the Trash refuses stays where it is. Each item is checked against
+//! It never deletes: an item that the Trash refuses stays where it is. Each item is checked against
 //! the safety rules twice, for the preview and again right before it is moved.
 
 use std::collections::HashMap;
@@ -13,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::change;
+pub use crate::change::{SystemTrash, Trash};
 use crate::platform;
 use crate::rules::{Category, Class, Label, Rules};
 use crate::scan::{CancelToken, ScanError, ScanOptions, scan};
@@ -24,22 +25,6 @@ const RECORD: &str = "Library/Application Support/HamsterDisk/last-clean.json";
 
 /// Finder's own files, not worth a line in the preview.
 const IGNORED: &[&str] = &[".DS_Store", ".localized"];
-
-/// Something that can take an item without destroying it.
-pub trait Trash {
-    /// Moves `path` to the Trash and returns where it is now. Must fail, and
-    /// leave the item alone, if there is no Trash for it.
-    fn trash(&self, path: &Path) -> io::Result<PathBuf>;
-}
-
-/// The Trash of macOS.
-pub struct SystemTrash;
-
-impl Trash for SystemTrash {
-    fn trash(&self, path: &Path) -> io::Result<PathBuf> {
-        platform::move_to_trash(path)
-    }
-}
 
 /// One line of the preview. Only `plan` can make one.
 #[derive(Debug, Clone, Serialize)]
@@ -244,7 +229,7 @@ pub fn clean(
         let result = match in_use.get(&item.path) {
             Some(name) => Err(format!("{name} is using it")),
             None => check_again(item, &home, &rules)
-                .and_then(|()| trash.trash(&item.path).map_err(|error| error.to_string())),
+                .and_then(|()| change::trash(&rules, trash, &item.path).map_err(|error| error.to_string())),
         };
         match result {
             Ok(trashed_to) => {
@@ -314,7 +299,7 @@ fn put_one_back(moved: &Moved, rules: &Rules) -> Result<(), String> {
     if rules.classify_path(&moved.path, meta.is_dir(), false).label == Label::DontTouch {
         return Err("its old place is on the never touch list".into());
     }
-    platform::rename_without_replacing(&moved.trashed_to, &moved.path).map_err(|error| {
+    change::rename(rules, &moved.trashed_to, &moved.path).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
             "there is a new item with this name now".into()
         } else {
@@ -449,7 +434,7 @@ fn resolve(path: &Path) -> Result<PathBuf, CleanError> {
     path.canonicalize().map_err(|error| CleanError::Unreadable(path.to_path_buf(), error))
 }
 
-fn user() -> u32 {
+pub(crate) fn user() -> u32 {
     // SAFETY: always succeeds and has no arguments.
     unsafe { libc::geteuid() }
 }

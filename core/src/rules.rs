@@ -368,6 +368,28 @@ impl Rules {
         !is_home && !is_in(&self.home, path.trim_end_matches('/')) && self.location_rule(&path).is_none()
     }
 
+    /// True for anything on the "never touch" list. `path` must have its symlinks
+    /// and `..` parts resolved.
+    pub fn is_protected(&self, path: &Path) -> bool {
+        self.protected(&normalize(path)).is_some()
+    }
+
+    /// The part of `path` below this user's own home folder. Empty for the home
+    /// folder itself.
+    pub fn inside_home(&self, path: &Path) -> Option<String> {
+        let path = normalize(path);
+        if path == self.home {
+            Some(String::new())
+        } else {
+            Some(path.strip_prefix(&self.home)?.strip_prefix('/')?.to_owned())
+        }
+    }
+
+    /// True for a folder inside a project that its tools create, such as `target`.
+    pub fn is_project_part(&self, name: &str) -> bool {
+        PROJECT_RULES.iter().any(|(folder, _, _)| *folder == name)
+    }
+
     /// True for a folder that must stay, although what is in it can go.
     pub fn keeps_folder(&self, path: &Path) -> bool {
         let path = normalize(path);

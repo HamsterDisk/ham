@@ -3,11 +3,12 @@
 See what fills your Mac's disk, from the command line.
 
 `ham` is the free, open-source tool behind HamsterDisk. It
-scans, and moves what can be rebuilt to the Trash. It never deletes anything itself.
+scans, moves what can be rebuilt to the Trash, and moves folders to an external SSD
+so that they keep working from their old place.
 
 | Folder | What it is |
 |---|---|
-| `core` | Rust library: scanner, safety rules and cleaning |
+| `core` | Rust library: scanner, safety rules, cleaning and moving |
 | `cli` | The `ham` command, built on `core` |
 
 ## Build and run
@@ -36,9 +37,44 @@ ham clean --undo             # put the items of the last clean back
 Only items labeled Safe are moved: caches, logs and build output that a rule in
 `core/src/rules.rs` knows. Items that a program is using are left out. Every item is
 checked again right before it is moved. Space is freed when you empty the Trash.
-Only `core/src/clean.rs` changes anything on the scanned disk.
 
-The tests use only temporary folders and a temporary disk image.
+## Move to an SSD (beta)
+
+```bash
+ham stash ~/code/big-project            # show the move, ask, copy, check, switch over
+ham stash --confirm ~/code/big-project  # it works: delete the original, free the space
+ham fetch ~/code/big-project            # move it back, with all changes made meanwhile
+ham status                              # moved folders, and whether they can be reached
+ham repair                              # reconnect them after the drive was away
+```
+
+1. The folder is copied to `HamsterDisk/<number>/data` on the drive.
+2. Every file is read back from the drive and compared by its hash.
+3. If the original changed meanwhile, the changes are copied and checked too.
+4. The original is renamed, and a link takes its place in one step.
+5. The original stays until you say `--confirm`. Only that deletes it for good.
+
+Each step is written down before it is taken, so an interrupted move can go on or be
+undone. `ham repair` finds a folder by the drive's ID, a macOS bookmark, the ID file
+`move.json`, or its contents. It never merges two folders: if there is a new one at
+the old place, it asks.
+
+The drive must use APFS. While in beta, these kinds of folders can move:
+
+- projects, as a whole
+- your own folders, such as one in Movies or Documents
+- package caches: npm, Gradle, Cargo, Go and Maven
+- AI models of Hugging Face and LM Studio
+- Xcode archives and device support
+
+npm is told about the new place through its own `cache` setting instead of a link.
+Ollama, Docker and Xcode's DerivedData have such a setting too, but only their own
+apps can change it, so `ham` tells you where it is.
+
+All deletes, renames and links go through `core/src/change.rs`, which checks the
+"never touch" list again each time.
+
+The tests use only temporary folders and temporary disk images.
 
 To scan protected folders, turn on Full Disk Access for your terminal in
 System Settings > Privacy & Security.
