@@ -111,34 +111,34 @@ pub(super) fn take_fingerprint(folder: &Path, listing: &Listing) -> Option<Finge
 /// Passes on what the copy counts, as stages that never run backwards.
 struct Reporter<'a> {
     send: &'a mut dyn FnMut(Progress),
-    last: Progress,
+    last: Stage,
 }
 
 impl<'a> Reporter<'a> {
     fn new(send: &'a mut dyn FnMut(Progress)) -> Self {
-        let last = Progress { stage: Stage::Preparing, done: 0, total: 0, files: 0, total_files: 0 };
-        let mut reporter = Reporter { send, last };
+        let mut reporter = Reporter { send, last: Stage::Preparing };
         reporter.stage(Stage::Preparing);
         reporter
     }
 
     fn stage(&mut self, stage: Stage) {
         // A second round because of a change belongs to the later stage.
-        if stage >= self.last.stage {
-            self.last = Progress { stage, done: 0, total: 0, files: 0, total_files: 0 };
-            (self.send)(self.last);
+        if stage >= self.last {
+            self.last = stage;
+            (self.send)(Progress { stage, done: 0, total: 0, files: 0, total_files: 0, file: String::new() });
         }
     }
 
     fn count(&mut self, stage: Stage, listing: (u64, u64), counter: &Counter) {
         use std::sync::atomic::Ordering::Relaxed;
-        if stage < self.last.stage {
+        if stage < self.last {
             return;
         }
         let (total, total_files) = listing;
         let done = counter.bytes.load(Relaxed).min(total);
-        self.last = Progress { stage, done, total, files: counter.files.load(Relaxed), total_files };
-        (self.send)(self.last);
+        self.last = stage;
+        let files = counter.files.load(Relaxed);
+        (self.send)(Progress { stage, done, total, files, total_files, file: counter.file() });
     }
 }
 

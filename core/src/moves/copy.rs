@@ -215,6 +215,24 @@ fn entry(path: PathBuf, kind: Kind, meta: &fs::Metadata) -> Entry {
 pub(super) struct Counter {
     pub bytes: AtomicU64,
     pub files: AtomicU64,
+    /// The file that each thread reads.
+    names: Mutex<[String; THREADS]>,
+    turn: AtomicUsize,
+}
+
+impl Counter {
+    fn starts(&self, thread: usize, path: &Path) {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+        self.names.lock().unwrap_or_else(|error| error.into_inner())[thread] = name.unwrap_or_default();
+    }
+
+    /// The name of one of the files, another one each time.
+    pub fn file(&self) -> String {
+        let names = self.names.lock().unwrap_or_else(|error| error.into_inner());
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed);
+        let mut names = names.iter().cycle().skip(turn % THREADS).take(THREADS);
+        names.find(|name| !name.is_empty()).cloned().unwrap_or_default()
+    }
 }
 
 pub(super) type Hashes = HashMap<PathBuf, blake3::Hash>;
@@ -495,11 +513,13 @@ impl Job<'_> {
         let failed = AtomicBool::new(false);
         let error = Mutex::new(None);
         thread::scope(|scope| {
-            for _ in 0..THREADS {
-                scope.spawn(|| {
+            for thread in 0..THREADS {
+                let (next, failed, error, running) = (&next, &failed, &error, &running);
+                scope.spawn(move || {
                     platform::read_without_side_effects();
                     while !failed.load(Ordering::Relaxed) {
                         let Some(entry) = files.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                        counter.starts(thread, &entry.path);
                         let result =
                             if self.cancel.is_cancelled() { Err(MoveError::Cancelled) } else { work(entry) };
                         if let Err(reason) = result {

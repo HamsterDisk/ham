@@ -150,13 +150,15 @@ impl Record {
 
 /// How far a running move is. `done` and `total` are bytes really copied or
 /// checked, and start again at zero for each stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Progress {
     pub stage: Stage,
     pub done: u64,
     pub total: u64,
     pub files: u64,
     pub total_files: u64,
+    /// The name of a file that is being read now. Empty between files.
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

@@ -60,6 +60,8 @@ pub(crate) struct Dir {
     pub skipped: Option<SkipReason>,
     /// Moved to the Trash since the scan.
     pub gone: bool,
+    /// Folders that came back since the scan, as numbers.
+    returned: Vec<u32>,
 }
 
 impl Dir {
@@ -74,11 +76,13 @@ impl Dir {
             files: Vec::new(),
             skipped: None,
             gone: false,
+            returned: Vec::new(),
         }
     }
 
-    fn children(&self) -> std::ops::Range<usize> {
-        self.first_child as usize..(self.first_child + self.child_count) as usize
+    fn children(&self) -> impl Iterator<Item = usize> {
+        let scanned = self.first_child..self.first_child + self.child_count;
+        scanned.chain(self.returned.iter().copied()).map(|id| id as usize)
     }
 }
 
@@ -262,8 +266,11 @@ impl Scan {
         let mut id = 0;
         let mut names = inside.iter().map(|name| name.to_string_lossy()).peekable();
         while let Some(name) = names.next() {
-            let mut folders = self.dirs[id].children();
-            if let Some(child) = folders.find(|&id| !self.dirs[id].gone && *self.dirs[id].name == *name) {
+            let child = {
+                let mut folders = self.dirs[id].children();
+                folders.find(|&id| !self.dirs[id].gone && *self.dirs[id].name == *name)
+            };
+            if let Some(child) = child {
                 id = child;
                 continue;
             }
@@ -296,20 +303,50 @@ impl Scan {
         self.rolled = roll_up(&self.dirs);
     }
 
+    /// The number of a folder, unless it is not in the result.
+    pub fn find(&self, path: &Path) -> Option<u32> {
+        let mut id = 0;
+        for name in path.strip_prefix(&*self.dirs[0].name).ok()? {
+            let name = name.to_string_lossy();
+            let mut folders = self.dirs[id].children();
+            id = folders.find(|&id| !self.dirs[id].gone && *self.dirs[id].name == *name)?;
+        }
+        Some(id as u32)
+    }
+
+    /// Shows a folder that came back from a drive, in the place of its link.
+    /// `folder` is a scan of only this folder.
+    pub fn came_back(&mut self, folder: Scan) {
+        let path = PathBuf::from(&*folder.dirs[0].name);
+        let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { return };
+        let Some(parent) = self.find(parent) else { return };
+        if self.find(&path).is_some() {
+            return;
+        }
+        let name = name.to_string_lossy();
+        let first = self.dirs.len() as u32;
+        let above = &mut self.dirs[parent as usize];
+        above.files.retain(|file| *file.name != *name);
+        above.returned.push(first);
+        for (number, mut dir) in folder.dirs.into_iter().enumerate() {
+            if number == 0 {
+                dir.name = (*name).into();
+                dir.parent = parent;
+            } else {
+                dir.parent += first;
+            }
+            dir.first_child += first;
+            dir.returned.iter_mut().for_each(|id| *id += first);
+            self.dirs.push(dir);
+        }
+        self.rolled = roll_up(&self.dirs);
+    }
+
     /// Shows a folder that was moved to a drive: a link in its place, and the
     /// original next to it under the name of its backup.
     pub fn stashed(&mut self, path: &Path, backup: &str, target: &Path) {
-        let Ok(inside) = path.strip_prefix(&*self.dirs[0].name) else { return };
-        let mut id = 0;
-        for name in inside.iter().map(|name| name.to_string_lossy()) {
-            let mut folders = self.dirs[id].children();
-            let child = folders.find(|&id| !self.dirs[id].gone && *self.dirs[id].name == *name);
-            let Some(child) = child else { return };
-            id = child;
-        }
-        if id == 0 {
-            return;
-        }
+        let Some(id) = self.find(path).filter(|&id| id != 0) else { return };
+        let id = id as usize;
         let name = std::mem::replace(&mut self.dirs[id].name, backup.into());
         let class = self.dirs[id].class;
         let parent = self.dirs[id].parent as usize;

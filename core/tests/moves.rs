@@ -52,6 +52,11 @@ fn a_folder_moves_and_keeps_working_from_its_old_place() {
     assert_eq!(last(Stage::Copying).done, last(Stage::Copying).total);
     assert_eq!(last(Stage::Verifying).done, last(Stage::Verifying).total);
     assert_eq!(seen.last().unwrap().stage, Stage::Finished);
+    let named = seen.iter().filter(|progress| !progress.file.is_empty());
+    assert!(named.clone().count() > 0);
+    for progress in named {
+        assert!(progress.file.ends_with(".bin") || progress.file.ends_with(".ts"));
+    }
     drop(seen);
 
     let freed = moves.confirm(&moved.move_id).unwrap();

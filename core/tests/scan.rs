@@ -387,17 +387,39 @@ fn shows_a_folder_that_was_moved_to_a_drive() {
     let home = Home::new();
     home.file("a/film/part", 3 * MB);
     home.file("a/other/part", MB);
-    let mut scan = home.scan();
-    let before = root(&scan).allocated;
+    let mut whole = home.scan();
+    let before = root(&whole).allocated;
     let film = home.path.join("a/film");
-    scan.stashed(&film, "film.backup-1", std::path::Path::new("/Volumes/SSD/HamsterDisk/1/data"));
-    let a = child(&root(&scan), "a").id.unwrap();
-    let a = scan.view(a, &ViewOptions::default()).unwrap();
+    whole.stashed(&film, "film.backup-1", std::path::Path::new("/Volumes/SSD/HamsterDisk/1/data"));
+    let a = child(&root(&whole), "a").id.unwrap();
+    let a = whole.view(a, &ViewOptions::default()).unwrap();
     let link = child(&a, "film");
     assert_eq!((link.kind, link.allocated), (NodeKind::OnSsd, 0));
     // The space is freed only when the backup goes.
-    assert_eq!(root(&scan).allocated, before);
-    scan.forget(&film.with_file_name("film.backup-1"), 0);
-    assert!(root(&scan).allocated < before - 2 * MB as u64);
+    assert_eq!(root(&whole).allocated, before);
+    whole.forget(&film.with_file_name("film.backup-1"), 0);
+    assert!(root(&whole).allocated < before - 2 * MB as u64);
     assert_eq!(child(&a, "film").kind, NodeKind::OnSsd);
+
+    // It comes back, with a new folder inside.
+    home.file("a/film/new/part", 2 * MB);
+    let options = ScanOptions::new(&home.path);
+    let folder = scan(&film, &options, &CancelToken::default(), &mut |_| {}).unwrap();
+    whole.came_back(folder);
+    let a = whole.view(whole.find(&home.path.join("a")).unwrap(), &ViewOptions::default()).unwrap();
+    let film_node = child(&a, "film");
+    assert_eq!(film_node.kind, NodeKind::Folder);
+    assert_eq!(film_node.path.as_deref(), film.to_str());
+    assert!(film_node.allocated >= 5 * MB as u64);
+    assert_eq!(a.children.iter().filter(|node| node.name == "film").count(), 1);
+    assert_eq!(root(&whole).allocated, before + child(film_node, "new").allocated);
+    let new = whole.find(&film.join("new")).unwrap();
+    assert_eq!(
+        whole.breadcrumbs(new).iter().map(|crumb| &*crumb.name).skip(1).collect::<Vec<_>>(),
+        ["a", "film", "new"]
+    );
+    // And it can go once more.
+    whole.stashed(&film, "film.backup-2", std::path::Path::new("/Volumes/SSD/HamsterDisk/2/data"));
+    whole.forget(&film.with_file_name("film.backup-2"), 0);
+    assert!(whole.find(&film).is_none() && whole.find(&film.join("new")).is_none());
 }
