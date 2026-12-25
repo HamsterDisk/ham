@@ -1,6 +1,8 @@
 //! Safety labels. A path is **Safe** only when a rule here says so, and the
 //! "never touch" list wins over every other rule.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -80,6 +82,11 @@ const HOME_RULES: &[(&str, Class)] = &[
     ),
     ("Library/Logs", class(Safe, C::Logs, "Logs written by apps. New ones are created as needed.")),
     (".cache", class(Safe, C::Cache, APP_CACHE)),
+    ("Library/Caches/llama.cpp", class(CheckFirst, C::AiModels, MODELS)),
+    (".cache/gpt4all", class(CheckFirst, C::AiModels, MODELS)),
+    (".cache/kagglehub", class(CheckFirst, C::AiModels, MODELS)),
+    (".cache/llama.cpp", class(CheckFirst, C::AiModels, MODELS)),
+    (".cache/modelscope", class(CheckFirst, C::AiModels, MODELS)),
     (".cache/huggingface", class(CheckFirst, C::AiModels, MODELS)),
     (".cache/lm-studio", class(CheckFirst, C::AiModels, MODELS)),
     (".cache/torch", class(CheckFirst, C::AiModels, MODELS)),
@@ -111,7 +118,11 @@ const HOME_RULES: &[(&str, Class)] = &[
     ),
     (
         "Library/Developer/Xcode/iOS DeviceSupport",
-        class(Safe, C::DeveloperTools, "Debug symbols. Xcode copies them again when you connect the device."),
+        class(
+            CheckFirst,
+            C::DeveloperTools,
+            "Debug symbols for reading crash reports. Xcode can copy them again only from a device with the same iOS version.",
+        ),
     ),
     (
         "Library/Developer/Xcode/Archives",
@@ -248,6 +259,20 @@ const TAGGED: Class =
 const APP_BUNDLE: Class =
     class(CheckFirst, C::Apps, "An installed app. Parts of it can't be removed on their own.");
 
+/// IntelliJ, Android Studio and others keep this among their caches.
+const LOCAL_HISTORY: Class = class(
+    CheckFirst,
+    C::DeveloperTools,
+    "Local History: the IDE's own record of your edits. It can't be created again.",
+);
+
+const BROWSER_PROFILE: Class =
+    class(CheckFirst, C::AppData, "A browser profile. It can hold sign-ins, history and settings.");
+
+/// Folders that apps and macOS expect to find. Clean empties them, item by item.
+const KEPT_IN_HOME: &[&str] = &["Library/Caches", "Library/Logs", ".cache"];
+const KEPT: &[&str] = &["/Library/Caches", "/Library/Logs"];
+
 const PROTECTED_ROOTS: &[&str] = &["/system", "/bin", "/sbin", "/usr", "/private/var/db"];
 
 const PROTECTED_IN_HOME: &[(&str, Class)] = &[
@@ -292,17 +317,64 @@ impl Rules {
         Rules { home: normalize(home) }
     }
 
-    /// Classifies the folder where a scan starts. `path` must have its symlinks
-    /// and `..` parts resolved.
-    pub fn classify_start(&self, path: &Path) -> Class {
+    /// Classifies an item by its whole path, reading what the folders above it
+    /// hold. `path` must have its symlinks and `..` parts resolved. Folders marked
+    /// as caches count only if `use_tags` is set.
+    ///
+    /// The contents of `path` itself are not looked at, see `by_contents`.
+    pub fn classify_path(&self, path: &Path, is_dir: bool, use_tags: bool) -> Class {
+        let path = PathBuf::from(normalize(path));
         let mut current = UNMATCHED;
         let mut so_far = PathBuf::new();
-        for part in Path::new(&normalize(path)).components() {
+        for part in path.components() {
             let parent = so_far.clone();
             so_far.push(part);
-            current = self.classify(&so_far, true, current, &|name| parent.join(name).exists());
+            let has_sibling = |name: &str| parent.join(name).symlink_metadata().is_ok();
+            current = self.classify(&so_far, is_dir || so_far != path, current, &has_sibling);
+            if so_far != path {
+                let holds = |name: &str| so_far.join(name).symlink_metadata().is_ok();
+                current = self.by_contents(&so_far, current, &holds, &|| use_tags && has_cache_tag(&so_far));
+            }
         }
         current
+    }
+
+    /// Corrects the class of a folder by what is in it. `holds` tells whether it
+    /// holds an item with a given name, `is_tagged` whether it has a valid
+    /// CACHEDIR.TAG file.
+    pub fn by_contents(
+        &self,
+        path: &Path,
+        class: Class,
+        holds: &dyn Fn(&str) -> bool,
+        is_tagged: &dyn Fn() -> bool,
+    ) -> Class {
+        if class.label == Safe {
+            let profile =
+                holds("Preferences") && (holds("Cookies") || holds("Login Data") || holds("History"));
+            return if profile || holds("Local State") { BROWSER_PROFILE } else { class };
+        }
+        // Python environments carry the mark too, but nothing recreates those by
+        // itself. A repository is somebody's work, whatever it is marked as.
+        let maybe = holds("CACHEDIR.TAG") && !holds("pyvenv.cfg") && !holds(".git");
+        if maybe && self.may_be_tagged(path) && is_tagged() { self.tagged(class) } else { class }
+    }
+
+    /// A mark can't turn a whole home folder, or a well-known folder such as
+    /// Documents, into a cache.
+    fn may_be_tagged(&self, path: &Path) -> bool {
+        let path = normalize(path);
+        let is_home = path.strip_prefix("/Users/").is_some_and(|rest| !rest.contains('/'));
+        !is_home && !is_in(&self.home, path.trim_end_matches('/')) && self.location_rule(&path).is_none()
+    }
+
+    /// True for a folder that must stay, although what is in it can go.
+    pub fn keeps_folder(&self, path: &Path) -> bool {
+        let path = normalize(path);
+        match home_tail(&path, &self.home, "/Users/") {
+            Some(tail) => KEPT_IN_HOME.contains(&tail),
+            None => KEPT.contains(&&*path),
+        }
     }
 
     /// Classifies one item, given the class of the folder it is in.
@@ -325,8 +397,11 @@ impl Rules {
             if let Some(class) = self.location_rule(&path) {
                 return class;
             }
+            let name = path.rsplit('/').next().unwrap_or("");
+            if name == "LocalHistory" && parent.label == Safe {
+                return LOCAL_HISTORY;
+            }
             if parent.label != Safe {
-                let name = path.rsplit('/').next().unwrap_or("");
                 if name.ends_with(".app") {
                     return APP_BUNDLE;
                 }
@@ -383,7 +458,7 @@ impl Rules {
 
     /// The class of a folder that is marked as a cache by a CACHEDIR.TAG file.
     /// The mark counts only where no specific rule applies.
-    pub fn tagged(&self, class: Class) -> Class {
+    fn tagged(&self, class: Class) -> Class {
         let general = matches!(class.category, C::Other | C::AppData | C::Documents);
         if class.label == CheckFirst && general { TAGGED } else { class }
     }
@@ -404,6 +479,17 @@ impl Rules {
             && !is_in(parents, "Applications")
             && !parents.split('/').any(|part| part.starts_with('.') || part.ends_with(".app"))
     }
+}
+
+pub(crate) fn has_cache_tag(folder: &Path) -> bool {
+    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    let path = folder.join("CACHEDIR.TAG");
+    // Never open a symlink, or something that could block, such as a pipe.
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let mut start = [0; SIGNATURE.len()];
+    File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == SIGNATURE
 }
 
 /// `/System/Volumes/Data/Users/me` and `/Users/me` are the same folder on macOS.
@@ -529,6 +615,39 @@ mod tests {
     fn jetbrains_local_history_is_not_a_cache() {
         assert_eq!(label("/Users/me/Library/Caches/JetBrains/PhpStorm2026.2/LocalHistory", &[]), CheckFirst);
         assert_eq!(label("/Users/me/Library/Caches", &[]), Safe);
+    }
+
+    #[test]
+    fn real_data_among_caches_is_not_safe() {
+        let caches = "/Users/me/Library/Caches";
+        assert_eq!(label(&format!("{caches}/Google/AndroidStudio2026.1/LocalHistory/x"), &[]), CheckFirst);
+        assert_eq!(label(&format!("{caches}/Google/AndroidStudio2026.1/index"), &[]), Safe);
+        assert_eq!(label(&format!("{caches}/llama.cpp"), &[]), CheckFirst);
+
+        let rules = Rules::new(Path::new("/Users/me"));
+        let profile = |names: &[&str]| {
+            let holds = |name: &str| names.contains(&name);
+            let cache = class(Safe, C::Cache, "");
+            rules.by_contents(Path::new("/Users/me/Library/Caches/x"), cache, &holds, &|| false).label
+        };
+        assert_eq!(profile(&["Preferences", "Cookies"]), CheckFirst);
+        assert_eq!(profile(&["Local State", "Default"]), CheckFirst);
+        assert_eq!(profile(&["Cache", "Code Cache"]), Safe);
+    }
+
+    #[test]
+    fn a_cache_mark_does_not_cover_homes_or_repositories() {
+        let rules = Rules::new(Path::new("/Users/me"));
+        let marked = |path: &str, names: &[&str]| {
+            let holds = |name: &str| name == "CACHEDIR.TAG" || names.contains(&name);
+            rules.by_contents(Path::new(path), UNMATCHED, &holds, &|| true).label
+        };
+        assert_eq!(marked("/Users/me/work/out", &[]), Safe);
+        assert_eq!(marked("/Users/me/work/out", &[".git"]), CheckFirst);
+        assert_eq!(marked("/Users/me/work/out", &["pyvenv.cfg"]), CheckFirst);
+        for path in ["/", "/Users", "/Users/me", "/Users/other", "/Users/me/Documents"] {
+            assert_eq!(marked(path, &[]), CheckFirst, "{path}");
+        }
     }
 
     #[test]

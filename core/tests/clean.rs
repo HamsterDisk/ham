@@ -1,0 +1,287 @@
+//! Cleaning temporary folders into a temporary Trash. Never the real ones.
+
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use hamsterdisk_core::CancelToken;
+use hamsterdisk_core::clean::{CleanError, LeftOutReason, Plan, Report, Trash, clean, plan, put_back};
+use tempfile::TempDir;
+
+/// Stands in for the macOS Trash.
+struct TestTrash {
+    folder: PathBuf,
+    count: AtomicU32,
+}
+
+impl Trash for TestTrash {
+    fn trash(&self, path: &Path) -> io::Result<PathBuf> {
+        if path.ends_with("refused") {
+            return Err(io::Error::other("the Trash refused it"));
+        }
+        let number = self.count.fetch_add(1, Ordering::Relaxed);
+        let name = path.file_name().unwrap().to_string_lossy();
+        let target = self.folder.join(format!("{name} {number}"));
+        fs::rename(path, &target)?;
+        Ok(target)
+    }
+}
+
+struct Home {
+    _temp: TempDir,
+    base: PathBuf,
+    path: PathBuf,
+    trash: TestTrash,
+}
+
+impl Home {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let folder = base.join("trash");
+        let path = base.join("home");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&path).unwrap();
+        Home { _temp: temp, base, path, trash: TestTrash { folder, count: AtomicU32::new(0) } }
+    }
+
+    fn file(&self, path: &str) -> PathBuf {
+        let path = self.path.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![7; 20_000]).unwrap();
+        path
+    }
+
+    fn try_plan(&self, target: impl AsRef<Path>) -> Result<Plan, CleanError> {
+        plan(&[self.path.join(target)], &self.path, &CancelToken::default())
+    }
+
+    fn plan(&self, target: &str) -> Plan {
+        self.try_plan(target).unwrap()
+    }
+
+    fn clean(&self, plan: &Plan) -> Report {
+        clean(&plan.items, &self.path, &self.trash, &mut |_| {}).unwrap()
+    }
+
+    /// The planned paths, relative to the home folder.
+    fn paths(&self, plan: &Plan) -> Vec<String> {
+        let mut paths: Vec<_> = plan
+            .items
+            .iter()
+            .map(|item| item.path.strip_prefix(&self.path).unwrap().to_string_lossy().into_owned())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn trashed(&self) -> usize {
+        fs::read_dir(&self.trash.folder).unwrap().count()
+    }
+}
+
+#[test]
+fn a_plan_lists_only_safe_items_and_changes_nothing() {
+    let home = Home::new();
+    home.file("Library/Caches/one/blob");
+    home.file("Library/Caches/loose");
+    home.file("Library/Caches/JetBrains/Idea/LocalHistory/data");
+    home.file("Library/Caches/Google/AndroidStudio2026.1/LocalHistory/data");
+    home.file("Library/Caches/Google/AndroidStudio2026.1/index/data");
+    home.file("Library/Keychains/login");
+    home.file("Documents/letter");
+    home.file("code/web/package.json");
+    home.file("code/web/node_modules/x/index.js");
+    home.file("code/old/node_modules/x/index.js");
+    let plan = home.plan("");
+    assert_eq!(
+        home.paths(&plan),
+        [
+            "Library/Caches/Google/AndroidStudio2026.1/index",
+            "Library/Caches/loose",
+            "Library/Caches/one",
+            "code/web/node_modules",
+        ]
+    );
+    assert!(plan.items.iter().all(|item| item.allocated >= 20_000));
+    assert_eq!(plan.allocated(), plan.items.iter().map(|item| item.allocated).sum::<u64>());
+    assert_eq!(home.trashed(), 0);
+}
+
+#[test]
+fn cleaning_moves_items_to_the_trash_whole_and_keeps_the_rest() {
+    let home = Home::new();
+    home.file("Library/Caches/app/deep/blob");
+    let kept = home.file("Library/Caches/JetBrains/Idea/LocalHistory/data");
+    let report = home.clean(&home.plan("Library/Caches"));
+    assert_eq!((report.moved.len(), report.kept.len()), (1, 0));
+    assert!(report.allocated() >= 20_000);
+    // The folder itself stays, because apps expect it.
+    assert!(home.path.join("Library/Caches").is_dir());
+    assert!(!home.path.join("Library/Caches/app").exists());
+    assert!(kept.exists());
+    assert_eq!(fs::read(report.moved[0].trashed_to.join("deep/blob")).unwrap().len(), 20_000);
+}
+
+#[test]
+fn one_folder_or_file_can_be_the_target() {
+    let home = Home::new();
+    home.file("code/web/package.json");
+    home.file("code/web/node_modules/x/index.js");
+    home.file("Library/Caches/app/blob");
+    assert_eq!(home.paths(&home.plan("code/web/node_modules")), ["code/web/node_modules"]);
+    assert_eq!(home.paths(&home.plan("Library/Caches/app/blob")), ["Library/Caches/app/blob"]);
+    assert!(home.plan("code/web/package.json").items.is_empty());
+    // Overlapping targets give each item once.
+    let targets = ["code", "code/web/node_modules", "code"].map(|target| home.path.join(target));
+    assert_eq!(plan(&targets, &home.path, &CancelToken::default()).unwrap().items.len(), 1);
+}
+
+#[test]
+fn a_marked_cache_is_safe_as_a_target_too() {
+    let home = Home::new();
+    home.file("work/out/blob");
+    fs::write(home.path.join("work/out/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+        .unwrap();
+    assert_eq!(home.paths(&home.plan("work/out")), ["work/out"]);
+    let plan = home.plan("work");
+    assert_eq!(home.paths(&plan), ["work/out"]);
+    assert_eq!(home.clean(&plan).moved.len(), 1);
+}
+
+#[test]
+fn never_touch_folders_are_refused_through_links_and_dots_too() {
+    let home = Home::new();
+    home.file(".ssh/id");
+    home.file("code/x");
+    symlink(home.path.join(".ssh"), home.path.join("code/innocent")).unwrap();
+    for target in [".ssh", "code/innocent", "code/../.ssh", ".ssh/id"] {
+        assert!(matches!(home.try_plan(target), Err(CleanError::Protected(..))), "{target}");
+    }
+    assert!(matches!(home.try_plan("/System/Library"), Err(CleanError::Protected(..))));
+    assert!(matches!(home.try_plan("nope"), Err(CleanError::Unreadable(..))));
+}
+
+#[test]
+fn links_among_caches_are_left_alone() {
+    let home = Home::new();
+    let letter = home.file("Documents/letter");
+    fs::create_dir_all(home.path.join("Library/Caches")).unwrap();
+    symlink(home.path.join("Documents"), home.path.join("Library/Caches/link")).unwrap();
+    symlink("/Volumes/No Such Drive 4711/x", home.path.join("Library/Caches/moved")).unwrap();
+    assert!(home.plan("Library/Caches").items.is_empty());
+    assert!(letter.exists());
+}
+
+#[test]
+fn unread_folders_are_not_offered() {
+    let home = Home::new();
+    home.file("Library/Caches/app/locked/data");
+    let locked = home.path.join("Library/Caches/app/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let plan = home.plan("Library/Caches");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(plan.items.is_empty());
+}
+
+#[test]
+fn items_in_use_are_left_out() {
+    let home = Home::new();
+    let busy = home.file("Library/Caches/büsy app/blob");
+    home.file("Library/Caches/idle/blob");
+    let open = File::open(&busy).unwrap();
+    let first = home.plan("Library/Caches");
+    assert_eq!(home.paths(&first), ["Library/Caches/idle"]);
+    assert_eq!(first.left_out.len(), 1);
+    assert_eq!(first.left_out[0].reason, LeftOutReason::InUse);
+    assert!(first.left_out[0].used_by.is_some());
+    drop(open);
+
+    // Opened between the preview and the clean.
+    let second = home.plan("Library/Caches");
+    assert_eq!(second.items.len(), 2);
+    let _open = File::open(&busy).unwrap();
+    let report = home.clean(&second);
+    assert_eq!((report.moved.len(), report.kept.len()), (1, 1));
+    assert!(busy.exists());
+}
+
+#[test]
+fn an_item_that_changed_since_the_preview_is_kept() {
+    let home = Home::new();
+    for name in ["replaced", "linked", "history", "gone"] {
+        home.file(&format!("Library/Caches/{name}/blob"));
+    }
+    home.file("code/web/package.json");
+    home.file("code/web/node_modules/x/index.js");
+    home.file("code/moved/package.json");
+    home.file("code/moved/node_modules/x/index.js");
+    let plan = home.plan("");
+    assert_eq!(plan.items.len(), 6);
+
+    let caches = home.path.join("Library/Caches");
+    fs::rename(caches.join("replaced"), home.base.join("old")).unwrap();
+    home.file("Library/Caches/replaced/new");
+    fs::rename(caches.join("linked"), home.path.join("elsewhere")).unwrap();
+    symlink(home.path.join("elsewhere"), caches.join("linked")).unwrap();
+    home.file("Library/Caches/history/LocalHistory/data");
+    fs::remove_dir_all(caches.join("gone")).unwrap();
+    fs::remove_file(home.path.join("code/web/package.json")).unwrap();
+    // The same folder, now reached through a link.
+    fs::rename(home.path.join("code/moved"), home.path.join("real")).unwrap();
+    symlink(home.path.join("real"), home.path.join("code/moved")).unwrap();
+
+    let report = home.clean(&plan);
+    assert_eq!((report.moved.len(), report.kept.len()), (0, 6), "{:?}", report.moved);
+    assert_eq!(home.trashed(), 0);
+}
+
+#[test]
+fn a_refused_item_stays_and_the_others_go_on() {
+    let home = Home::new();
+    let refused = home.file("Library/Caches/refused/blob");
+    home.file("Library/Caches/fine/blob");
+    let report = home.clean(&home.plan("Library/Caches"));
+    assert_eq!((report.moved.len(), report.kept.len()), (1, 1));
+    assert!(report.kept[0].reason.contains("the Trash refused it"));
+    assert!(refused.exists());
+}
+
+#[test]
+fn the_last_clean_can_be_put_back() {
+    let home = Home::new();
+    let one = home.file("Library/Caches/one/blob");
+    let two = home.file("Library/Caches/two/blob");
+    let three = home.file("Library/Caches/three/blob");
+    let report = home.clean(&home.plan("Library/Caches"));
+    assert_eq!(report.moved.len(), 3);
+    // An app made a new one, and one was removed from the Trash.
+    fs::create_dir(two.parent().unwrap()).unwrap();
+    fs::write(&two, "new").unwrap();
+    let emptied = report.moved.iter().find(|moved| three.starts_with(&moved.path)).unwrap();
+    fs::remove_dir_all(&emptied.trashed_to).unwrap();
+
+    let undone = put_back(&home.path).unwrap();
+    assert_eq!((undone.moved.len(), undone.kept.len()), (1, 2));
+    assert_eq!(fs::read(&one).unwrap().len(), 20_000);
+    assert_eq!(fs::read(&two).unwrap(), b"new");
+
+    // What could not go back can be tried again.
+    fs::remove_dir_all(two.parent().unwrap()).unwrap();
+    assert_eq!(put_back(&home.path).unwrap().moved.len(), 1);
+    assert_eq!(fs::read(&two).unwrap().len(), 20_000);
+}
+
+#[test]
+fn without_a_record_for_undo_nothing_is_moved() {
+    let home = Home::new();
+    let blob = home.file("Library/Caches/one/blob");
+    let plan = home.plan("Library/Caches");
+    // A file where the record's folder should be.
+    home.file("Library/Application Support");
+    assert!(clean(&plan.items, &home.path, &home.trash, &mut |_| {}).is_err());
+    assert!(blob.exists());
+    assert!(matches!(put_back(&home.path), Err(CleanError::NothingToPutBack)));
+}

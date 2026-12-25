@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use hamsterdisk_core::clean::{LeftOutReason, Plan, Report, SystemTrash, clean, plan, put_back};
 use hamsterdisk_core::size::human;
 use hamsterdisk_core::{
     CancelToken, Label, NodeKind, Scan, ScanOptions, SkipReason, ViewNode, ViewOptions, scan,
@@ -36,12 +37,34 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Move items labeled Safe to the Trash. Shows them and asks first.
+    Clean {
+        /// Files or folders to look in [default: your home folder]
+        paths: Vec<PathBuf>,
+        /// Show what would be moved, and stop there
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+        /// Move without asking
+        #[arg(short, long)]
+        yes: bool,
+        /// Put the items of the last clean back
+        #[arg(long, conflicts_with_all = ["paths", "dry_run", "yes"])]
+        undo: bool,
+    },
 }
 
 fn main() -> ExitCode {
-    let Cli { command: Command::Scan { path, depth, top, deep, json } } = Cli::parse();
-    match run(path, depth, top, deep, json) {
-        Ok(()) => ExitCode::SUCCESS,
+    let result = match Cli::parse().command {
+        Command::Scan { path, depth, top, deep, json } => {
+            run_scan(path, depth, top, deep, json).map(|()| true)
+        }
+        Command::Clean { undo: true, .. } => run_undo(),
+        Command::Clean { paths, dry_run, yes, .. } => run_clean(paths, dry_run, yes),
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        // Something could not be moved, and the output says what.
+        Ok(false) => ExitCode::FAILURE,
         // For example `ham scan | head`.
         Err(error) if is_broken_pipe(&*error) => ExitCode::SUCCESS,
         Err(error) => {
@@ -55,7 +78,7 @@ fn is_broken_pipe(error: &(dyn std::error::Error + 'static)) -> bool {
     error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
 }
 
-fn run(
+fn run_scan(
     path: Option<PathBuf>,
     depth: u8,
     top: u32,
@@ -92,6 +115,113 @@ fn run(
         print_notes(&mut out, &result)?;
     }
     Ok(())
+}
+
+/// Returns false if an item could not be moved.
+fn run_clean(paths: Vec<PathBuf>, dry_run: bool, yes: bool) -> Result<bool, Box<dyn std::error::Error>> {
+    let home = env::home_dir().ok_or("can't find your home folder")?;
+    let targets = if paths.is_empty() { vec![home.clone()] } else { paths };
+    let show_progress = io::stderr().is_terminal();
+    if show_progress {
+        eprint!("Looking for Safe items…");
+    }
+    let plan = plan(&targets, &home, &CancelToken::default());
+    if show_progress {
+        eprint!("\r\x1b[K");
+    }
+    let plan = plan?;
+    print_plan(&mut io::stdout().lock(), &plan)?;
+    if plan.items.is_empty() || dry_run {
+        return Ok(true);
+    }
+    if !yes {
+        if !io::stdin().is_terminal() {
+            return Err("nothing was moved. Add --yes to move these without being asked".into());
+        }
+        print!("\nMove {} to the Trash? [y/N] ", items(plan.items.len()));
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("Nothing was moved.");
+            return Ok(true);
+        }
+    }
+    let count = plan.items.len();
+    let report = clean(&plan.items, &home, &SystemTrash, &mut |done| {
+        if show_progress {
+            eprint!("\r\x1b[KMoving: {done} of {count}");
+        }
+    });
+    if show_progress {
+        eprint!("\r\x1b[K");
+    }
+    let report = report?;
+    let mut out = io::stdout().lock();
+    writeln!(out, "\nMoved {} ({}) to the Trash.", items(report.moved.len()), human(report.allocated()))?;
+    print_kept(&mut out, &report)?;
+    if !report.moved.is_empty() {
+        print_free_space(&mut out, &report)?;
+        writeln!(out, "Items in the Trash still use space. Empty the Trash in Finder to free it.")?;
+        writeln!(out, "To put them back before that, run: ham clean --undo")?;
+    }
+    Ok(report.kept.is_empty())
+}
+
+fn run_undo() -> Result<bool, Box<dyn std::error::Error>> {
+    let home = env::home_dir().ok_or("can't find your home folder")?;
+    let report = put_back(&home)?;
+    let mut out = io::stdout().lock();
+    writeln!(out, "Put {} ({}) back.", items(report.moved.len()), human(report.allocated()))?;
+    print_kept(&mut out, &report)?;
+    Ok(report.kept.is_empty())
+}
+
+fn print_plan(out: &mut impl Write, plan: &Plan) -> io::Result<()> {
+    if plan.items.is_empty() {
+        writeln!(out, "Found nothing to clean that is labeled Safe.")?;
+    }
+    for item in &plan.items {
+        let slash = if item.is_folder { "/" } else { "" };
+        writeln!(out, "{:>8}  {}{slash}", human(item.allocated), item.path.display())?;
+        writeln!(out, "{:>8}  {}", "", item.reason)?;
+    }
+    if !plan.items.is_empty() {
+        let (least, most) = (human(plan.frees_at_least()), human(plan.allocated()));
+        writeln!(out, "\n{} in {}, all labeled Safe.", most, items(plan.items.len()))?;
+        if least == most {
+            writeln!(out, "Frees {most} once the Trash is emptied.")?;
+        } else {
+            writeln!(
+                out,
+                "Frees between {least} and {most} once the Trash is emptied. The rest is shared with copies or snapshots."
+            )?;
+        }
+    }
+    for item in &plan.left_out {
+        let why = match (item.reason, &item.used_by) {
+            (LeftOutReason::NotYours, _) => "belongs to another user or to macOS".to_owned(),
+            (_, Some(program)) => format!("{program} is using it"),
+            (_, None) => "in use".to_owned(),
+        };
+        writeln!(out, "Left out: {} ({}), {why}.", item.path.display(), human(item.allocated))?;
+    }
+    Ok(())
+}
+
+fn print_kept(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    for item in &report.kept {
+        writeln!(out, "Not moved: {}: {}.", item.path.display(), item.reason.trim_end_matches('.'))?;
+    }
+    Ok(())
+}
+
+fn print_free_space(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    writeln!(out, "Free space: {} before, {} now.", human(report.free_before), human(report.free_after))
+}
+
+fn items(count: usize) -> String {
+    if count == 1 { "1 item".to_owned() } else { format!("{count} items") }
 }
 
 fn print_children(out: &mut impl Write, node: &ViewNode, level: usize) -> io::Result<()> {

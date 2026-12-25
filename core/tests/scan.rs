@@ -355,3 +355,28 @@ fn changes_nothing_on_disk() {
     snapshot(&home.path, &mut after);
     assert_eq!(before, after);
 }
+
+#[test]
+fn forgets_what_was_moved_away() {
+    let home = Home::new();
+    home.file("a/cache/deep/blob", 3 * MB);
+    home.file("a/big", 2 * MB);
+    home.file("a/small", 20_000);
+    home.file("b/data", MB);
+    let mut scan = home.scan();
+    let a = child(&root(&scan), "a").id.unwrap();
+    let cache = child(&scan.view(a, &ViewOptions::default()).unwrap(), "cache").id.unwrap();
+    for (path, size) in [("a/cache", 0), ("a/big", 0), ("a/small", 20_480), ("nope/x", 9), ("../a", 9)] {
+        scan.forget(&home.path.join(path), size);
+    }
+    for path in ["a/cache", "a/big", "a/small"] {
+        let path = home.path.join(path);
+        if path.is_dir() { fs::remove_dir_all(path).unwrap() } else { fs::remove_file(path).unwrap() }
+    }
+    // The same as a new scan would say, with the same numbers for what is left.
+    assert_eq!(root(&scan).allocated, root(&home.scan()).allocated);
+    assert_eq!(root(&scan).files, 1);
+    assert_adds_up(&root(&scan));
+    assert_eq!(child(&root(&scan), "a").id, Some(a));
+    assert!(scan.view(cache, &ViewOptions::default()).is_none());
+}

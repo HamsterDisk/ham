@@ -86,3 +86,71 @@ pub fn is_cloud_only(meta: &std::fs::Metadata) -> bool {
 pub fn is_cloud_only(_: &std::fs::Metadata) -> bool {
     false
 }
+
+/// Moves an item to the Trash of the disk it is on, and returns its new place.
+/// If there is no Trash, this fails and the item stays.
+#[cfg(target_os = "macos")]
+pub fn move_to_trash(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use objc2_foundation::{NSFileManager, NSURL};
+    use std::io::Error;
+    // A symlink itself must never be followed, and a lossy name could be another item.
+    let url = NSURL::from_file_path(path).ok_or_else(|| Error::other("macOS can't handle this path"))?;
+    let mut trashed = None;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut trashed))
+        .map_err(|error| Error::other(error.localizedDescription().to_string()))?;
+    trashed
+        .and_then(|url| url.to_file_path())
+        .ok_or_else(|| Error::other("it was moved to the Trash, but macOS did not say where"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn move_to_trash(_: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Like `rename`, but fails if there is something at `to`.
+#[cfg(target_os = "macos")]
+pub fn rename_without_replacing(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let (from, to) = (CString::new(from.as_os_str().as_bytes())?, CString::new(to.as_os_str().as_bytes())?);
+    // SAFETY: two valid C strings.
+    match unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn rename_without_replacing(_: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// The files and folders this user's programs have open, with the program names.
+pub fn open_files() -> std::io::Result<Vec<(String, std::path::PathBuf)>> {
+    use std::io::Error;
+    // SAFETY: always succeeds and has no arguments.
+    let user = unsafe { libc::geteuid() }.to_string();
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-w", "-n", "-P", "-F", "pcn", "-u", &user])
+        // Otherwise lsof escapes letters outside ASCII.
+        .env("LC_ALL", "en_US.UTF-8")
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let me = std::process::id().to_string();
+    let mut found_me = false;
+    let mut program = "";
+    let mut files = Vec::new();
+    for line in text.lines() {
+        match line.split_at_checked(1) {
+            Some(("p", id)) => found_me |= id == me,
+            Some(("c", name)) => program = name,
+            Some(("n", path)) if path.starts_with('/') => files.push((program.to_owned(), path.into())),
+            _ => {}
+        }
+    }
+    // lsof reports small problems with the same exit code as real ones, so see
+    // whether it lists at least this program.
+    if found_me { Ok(files) } else { Err(Error::other("lsof gave no answer")) }
+}

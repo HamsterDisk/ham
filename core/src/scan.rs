@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::fs::{self, Metadata};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::platform;
-use crate::rules::{Class, Rules};
+use crate::rules::{Class, Rules, has_cache_tag};
 use crate::tree::{Dir, FileRecord, Scan, SkipReason, Totals, ViewNode, ViewOptions, roll_up, view};
 
 const DATA_VOLUME: &str = "/System/Volumes/Data";
@@ -140,7 +140,7 @@ pub fn scan(
 
     let home = fs::canonicalize(&options.home).unwrap_or_else(|_| options.home.clone());
     let rules = Rules::new(&home);
-    let class = rules.classify_start(&root);
+    let class = rules.classify_path(&root, true, options.deep);
     let mut root_dir = Dir::new(root.to_string_lossy().into(), 0, class);
     root_dir.own.allocated = meta.blocks() * 512;
 
@@ -325,13 +325,8 @@ fn read_folder(shared: &Shared, task: &Task) -> Found {
     let names: HashSet<&OsStr> = items.iter().filter_map(|(path, _)| path.file_name()).collect();
     let has_sibling = |name: &str| names.contains(OsStr::new(name));
 
-    // Python environments carry the mark too, but nothing recreates those by itself.
-    let is_marked = shared.deep
-        && task.id != 0
-        && has_sibling("CACHEDIR.TAG")
-        && !has_sibling("pyvenv.cfg")
-        && has_cache_tag(&task.path);
-    let class = if is_marked { shared.rules.tagged(task.class) } else { task.class };
+    let is_tagged = || shared.deep && has_cache_tag(&task.path);
+    let class = shared.rules.by_contents(&task.path, task.class, &has_sibling, &is_tagged);
     found.class = Some(class);
 
     for (path, meta) in &items {
@@ -382,17 +377,6 @@ fn read_folder(shared: &Shared, task: &Task) -> Found {
         }
     }
     found
-}
-
-fn has_cache_tag(folder: &Path) -> bool {
-    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
-    let path = folder.join("CACHEDIR.TAG");
-    // Never open a symlink, or something that could block, such as a pipe.
-    if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-        return false;
-    }
-    let mut start = [0; SIGNATURE.len()];
-    File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok() && start == SIGNATURE
 }
 
 fn skip_reason(error: &io::Error) -> Option<SkipReason> {

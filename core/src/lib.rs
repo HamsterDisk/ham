@@ -1,8 +1,9 @@
-//! The free, open part of HamsterDisk: the disk scanner and the safety rules.
+//! The free, open part of HamsterDisk: the disk scanner, the safety rules and
+//! cleaning.
 //!
-//! Milestone 1 is read-only. Nothing in this crate creates, changes, moves or
-//! deletes anything on the scanned disk.
+//! Only the `clean` module changes anything on disk.
 
+pub mod clean;
 mod platform;
 pub mod rules;
 pub mod scan;

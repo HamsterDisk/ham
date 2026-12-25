@@ -1,7 +1,7 @@
 //! The result of a scan, and the small pieces of it that the UI asks for.
 
 use std::cmp::Reverse;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -38,7 +38,7 @@ pub enum SkipReason {
     ReadError,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct FileRecord {
     pub name: Box<str>,
     pub totals: Totals,
@@ -47,7 +47,7 @@ pub(crate) struct FileRecord {
     pub external: Option<Box<str>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Dir {
     pub name: Box<str>,
     pub parent: u32,
@@ -58,6 +58,8 @@ pub(crate) struct Dir {
     pub own: Totals,
     pub files: Vec<FileRecord>,
     pub skipped: Option<SkipReason>,
+    /// Moved to the Trash since the scan.
+    pub gone: bool,
 }
 
 impl Dir {
@@ -71,6 +73,7 @@ impl Dir {
             own: Totals::default(),
             files: Vec::new(),
             skipped: None,
+            gone: false,
         }
     }
 
@@ -206,8 +209,14 @@ pub struct Skipped {
     pub reason: SkipReason,
 }
 
+pub(crate) struct SafeFolder {
+    pub path: PathBuf,
+    pub totals: Totals,
+    pub class: Class,
+}
+
 /// A finished or cancelled scan.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Scan {
     dirs: Vec<Dir>,
     rolled: Vec<Rolled>,
@@ -222,13 +231,79 @@ impl Scan {
         Scan { dirs, rolled, complete, deep }
     }
 
+    /// True if everything in the scanned folder was read and is Safe.
+    pub(crate) fn is_safe(&self) -> bool {
+        self.complete && self.rolled[0].label == Label::Safe
+    }
+
+    /// The outermost folders that are Safe as a whole. A folder for which `keeps`
+    /// is true is opened instead, and listed second.
+    pub(crate) fn safe_folders(&self, keeps: &dyn Fn(&Path) -> bool) -> (Vec<SafeFolder>, Vec<PathBuf>) {
+        let (mut safe, mut kept) = (Vec::new(), Vec::new());
+        let mut queue = vec![(0, PathBuf::from(&*self.dirs[0].name))];
+        while let Some((id, path)) = queue.pop() {
+            let (dir, rolled) = (&self.dirs[id], &self.rolled[id]);
+            if keeps(&path) {
+                kept.push(path.clone());
+            } else if rolled.label == Label::Safe {
+                safe.push(SafeFolder { path, totals: rolled.totals, class: dir.class });
+                continue;
+            }
+            let folders = dir.children().filter(|&id| !self.dirs[id].gone);
+            queue.extend(folders.map(|id| (id, path.join(&*self.dirs[id].name))));
+        }
+        (safe, kept)
+    }
+
+    /// Takes an item that was moved away out of the result, so that the map is
+    /// right again without a new scan. The numbers of other folders stay the same.
+    pub fn forget(&mut self, path: &Path, allocated: u64) {
+        let Ok(inside) = path.strip_prefix(&*self.dirs[0].name) else { return };
+        let mut id = 0;
+        let mut names = inside.iter().map(|name| name.to_string_lossy()).peekable();
+        while let Some(name) = names.next() {
+            let mut folders = self.dirs[id].children();
+            if let Some(child) = folders.find(|&id| !self.dirs[id].gone && *self.dirs[id].name == *name) {
+                id = child;
+                continue;
+            }
+            if names.peek().is_some() {
+                return;
+            }
+            let dir = &mut self.dirs[id];
+            if let Some(at) = dir.files.iter().position(|file| *file.name == *name) {
+                dir.files.remove(at);
+            } else {
+                // One of the small files, which are only known as a sum.
+                dir.own.allocated = dir.own.allocated.saturating_sub(allocated);
+                dir.own.private = dir.own.private.min(dir.own.allocated);
+                dir.own.logical = dir.own.logical.min(dir.own.allocated);
+                dir.own.files = dir.own.files.saturating_sub(1);
+            }
+            self.rolled = roll_up(&self.dirs);
+            return;
+        }
+        // Folders inside have higher numbers, so one pass reaches all of them.
+        for inner in id..self.dirs.len() {
+            if inner == id || (inner > 0 && self.dirs[self.dirs[inner].parent as usize].gone) {
+                let dir = &mut self.dirs[inner];
+                dir.gone = true;
+                dir.own = Totals::default();
+                dir.files.clear();
+                dir.skipped = None;
+            }
+        }
+        self.rolled = roll_up(&self.dirs);
+    }
+
     pub fn folder_count(&self) -> usize {
         self.dirs.len()
     }
 
     /// A folder and the biggest items in it. The root has number 0.
     pub fn view(&self, id: u32, options: &ViewOptions) -> Option<ViewNode> {
-        ((id as usize) < self.dirs.len()).then(|| view(&self.dirs, &self.rolled, id, self.deep, options))
+        let dir = self.dirs.get(id as usize)?;
+        (!dir.gone).then(|| view(&self.dirs, &self.rolled, id, self.deep, options))
     }
 
     /// The folders from the root down to `id`, both included.
@@ -306,9 +381,10 @@ impl Builder<'_> {
         }
     }
 
-    fn children(&self, id: usize, path: &std::path::Path, level: usize) -> Vec<ViewNode> {
+    fn children(&self, id: usize, path: &Path, level: usize) -> Vec<ViewNode> {
         let dir = &self.dirs[id];
-        let mut items: Vec<Item> = dir.children().map(Item::Folder).collect();
+        let folders = dir.children().filter(|&id| !self.dirs[id].gone);
+        let mut items: Vec<Item> = folders.map(Item::Folder).collect();
         items.extend(dir.files.iter().map(Item::File));
         if dir.own.files > 0 || dir.own.allocated > 0 {
             items.push(Item::Small);
