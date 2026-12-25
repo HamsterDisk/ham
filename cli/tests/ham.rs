@@ -248,6 +248,9 @@ fn uninstalls_an_app_and_puts_it_back() {
     };
 
     let (done, text) = run(&["uninstall", "hamtest paper", "--dry-run"]);
+    assert!(done && text.contains("1 item ticked."), "{text}");
+    assert!(text.contains("stays: 3 items") && !text.contains("Library/"), "{text}");
+    let (done, text) = run(&["uninstall", "hamtest paper", "--dry-run", "--leftovers"]);
     assert!(done && text.contains("3 items ticked."), "{text}");
     let line = text.lines().find(|line| line.contains("Library/Logs")).unwrap();
     assert!(line.starts_with("[ ]") && line.ends_with("only the name fits"), "{text}");
@@ -258,7 +261,8 @@ fn uninstalls_an_app_and_puts_it_back() {
     assert!(!done && text.contains("not in the list"), "{text}");
     assert!(app.exists() && settings.exists() && cache.exists() && by_name.exists());
 
-    let options = ["--yes", "--also", by_name.to_str().unwrap(), "--keep", settings.to_str().unwrap()];
+    let options =
+        ["--yes", "--leftovers", "--also", by_name.to_str().unwrap(), "--keep", settings.to_str().unwrap()];
     let (done, text) = run(&[&["uninstall", app.to_str().unwrap()], &options[..]].concat());
     assert!(done && text.contains("Moved 3 items"), "{text}");
     assert!(!app.exists() && !cache.exists() && !by_name.exists() && settings.exists());
@@ -270,6 +274,9 @@ fn uninstalls_an_app_and_puts_it_back() {
     let (done, text) = run(&["uninstall", "--undo"]);
     assert!(done && text.contains("Put 3 items"), "{text}");
     assert!(app.exists() && cache.exists() && by_name.exists());
+    let (done, text) = run(&["uninstall", id, "--yes"]);
+    assert!(done && text.contains("Moved 1 item"), "{text}");
+    assert!(!app.exists() && settings.exists() && cache.exists() && by_name.exists());
     let (done, text) = run(&["uninstall", "--waiting"]);
     assert!(done && text.contains("No data"), "{text}");
 }

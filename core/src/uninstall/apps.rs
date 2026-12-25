@@ -52,6 +52,9 @@ pub struct App {
     pub version: Option<String>,
     /// It is in the Trash already, so only what it left behind can go.
     pub in_trash: bool,
+    /// It says itself that it never shows a window.
+    #[serde(skip)]
+    pub(super) is_background: bool,
     /// Every name it goes by, only letters and digits.
     #[serde(skip)]
     pub(super) names: BTreeSet<String>,
@@ -112,7 +115,19 @@ impl App {
             ids.insert(id);
         }
         let version = text(&info, "CFBundleShortVersionString");
-        Some(App { name, id, version, in_trash: is_trash(path), names, ids, path: path.to_path_buf() })
+        let is_background = info.get("LSBackgroundOnly").is_some_and(|value| {
+            value.as_boolean() == Some(true) || matches!(value.as_string(), Some("1" | "true" | "YES"))
+        });
+        Some(App {
+            name,
+            id,
+            version,
+            in_trash: is_trash(path),
+            is_background,
+            names,
+            ids,
+            path: path.to_path_buf(),
+        })
     }
 
     /// An app that was not looked into, so its parts and other names are unknown.
@@ -121,7 +136,19 @@ impl App {
         let id = id.filter(|id| is_whole(id));
         let names = [plain(&name)].into_iter().filter(|name| name.chars().count() > 2).collect();
         let ids = id.iter().map(|id| id.to_lowercase()).collect();
-        Some(App { name, id, version: None, in_trash: false, names, ids, path })
+        Some(App { name, id, version: None, in_trash: false, is_background: false, names, ids, path })
+    }
+
+    /// True for a program that another one brought along and starts by itself.
+    pub(super) fn is_helper(&self) -> bool {
+        let hidden = ["/Users/Shared", "/usr", "/opt", "/private/var"];
+        // Makers such as Adobe keep helpers in folders of their own there.
+        let in_utilities = self.path.strip_prefix("/Applications/Utilities");
+        self.is_background
+            || self.path.iter().any(|part| part == "Library")
+            || hidden.iter().any(|folder| self.path.starts_with(folder))
+            || in_utilities.is_ok_and(|inside| inside.iter().count() > 1)
+            || plain(&self.name).ends_with("helper")
     }
 
     /// True for a helper of `app` that it keeps outside of itself.
@@ -213,7 +240,30 @@ pub(super) fn installed(folders: &[PathBuf], spotlight: bool) -> Vec<App> {
 
 #[cfg(test)]
 mod tests {
-    use super::{path_and_id, plain};
+    use super::{App, path_and_id, plain};
+
+    #[test]
+    fn tells_helpers_from_apps() {
+        let is_helper = |path: &str| App::known(path.into(), None).unwrap().is_helper();
+        for path in [
+            "/Users/Shared/Game.net/Agent/Agent.app",
+            "/Applications/Utilities/Maker Sync/Sync/Loader.app",
+            "/Applications/Maker/cai-helper.app",
+            "/Users/me/Library/Application Support/x/Updater.app",
+            "/usr/local/Cellar/python/3/IDLE 3.app",
+        ] {
+            assert!(is_helper(path), "{path}");
+        }
+        for path in [
+            "/Applications/Notes.app",
+            "/Applications/Maker Paint 2022/Paint.app",
+            "/Applications/Utilities/Tool.app",
+            "/Users/me/Applications/Games/Game.app",
+            "/Volumes/SSD/Games/Game.app",
+        ] {
+            assert!(!is_helper(path), "{path}");
+        }
+    }
 
     #[test]
     fn reads_what_spotlight_says() {

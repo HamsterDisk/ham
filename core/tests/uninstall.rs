@@ -182,7 +182,6 @@ fn a_second_copy_keeps_the_leftovers() {
 fn never_touch_folders_and_links_stay() {
     let world = World::new();
     let app = world.app("Notes", ID);
-    let sandbox = world.write(&format!("Library/Containers/{ID}/Data/x"), "x");
     world.write(&format!("Library/Group Containers/group.{ID}/x"), "x");
     world.write(&format!("Library/Group Containers/ABCDE12345.{ID}/x"), "x");
     // Photos in the app's data.
@@ -192,10 +191,46 @@ fn never_touch_folders_and_links_stay() {
     symlink(world.home.join("Documents"), world.home.join("Library/Caches").join(ID)).unwrap();
     let plan = plan(&world, &app);
     assert_eq!(plan.items.len(), 1, "{:?}", plan.items);
-    assert_eq!(plan.stays.len(), 5, "{:?}", plan.stays);
+    assert_eq!(plan.stays.len(), 4, "{:?}", plan.stays);
     uninstall_with(&world, &plan, |_| true);
-    assert!(sandbox.exists() && letters.exists());
+    assert!(letters.exists());
     assert!(is_link(&world.home.join("Library/Caches").join(ID)));
+}
+
+#[test]
+fn private_data_goes_only_if_it_is_picked_and_can_come_back() {
+    let world = World::new();
+    let app = world.app("Notes", ID);
+    world.app("Paint", "org.example.Notes.paint");
+    let file = world.write(&format!("Library/Containers/{ID}/Data/x"), common::noise(50_000, 1));
+    let widget = world.write(&format!("Library/Containers/{ID}.widget/Data/x"), "x");
+    let photos = world.write(&format!("Library/Containers/{ID}.photos/Data/My.photoslibrary/x"), "x");
+    let other = world.write("Library/Containers/org.example.Notes.paint/Data/x", "x");
+    let container = |id: &str| world.home.join("Library/Containers").join(id);
+    let first = plan(&world, &app);
+    for id in [ID, "org.example.Notes.widget", "org.example.Notes.photos"] {
+        let item = found(&first, &container(id)).unwrap();
+        assert!(item.is_private && !item.ticked && item.allocated == 0, "{item:?}");
+    }
+    assert!(found(&first, &container("org.example.Notes.paint")).is_none());
+
+    // Not without a tick.
+    let report = uninstall(&world, &first);
+    assert!(report.clean.moved.len() == 1 && file.exists() && widget.exists());
+    put_back(&world.home, Some(report.clean.id)).unwrap();
+
+    let second = plan(&world, &app);
+    let report = uninstall_with(&world, &second, |_| true);
+    assert!(!file.exists() && !container(ID).exists() && !widget.exists());
+    assert!(photos.exists() && other.exists());
+    assert_eq!((report.clean.moved.len(), report.clean.kept.len()), (3, 1), "{:?}", report.clean);
+    let moved = report.clean.moved.iter().find(|moved| moved.path == container(ID)).unwrap();
+    assert!(moved.allocated >= 50_000);
+
+    let undone = put_back(&world.home, Some(report.clean.id)).unwrap();
+    assert_eq!(undone.kept.len(), 0, "{:?}", undone.kept);
+    assert!(app.exists() && widget.exists());
+    assert_eq!(fs::read(&file).unwrap(), common::noise(50_000, 1));
 }
 
 #[test]

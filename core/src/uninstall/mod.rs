@@ -71,6 +71,9 @@ pub struct Item {
     pub ticked: bool,
     #[serde(flatten)]
     pub about: About,
+    /// The private folder of a sandboxed app. macOS asks the user before a program may
+    /// look inside, so its size is not known, and it is never ticked from the start.
+    pub is_private: bool,
     /// Something to know about just this item.
     pub note: Option<String>,
     pub drive: Option<Drive>,
@@ -149,6 +152,9 @@ fn refuse<T>(why: impl Into<String>) -> Result<T> {
 /// For apps from the App Store and from installers, which belong to an administrator.
 const BY_FINDER: &str = "Removing this app may need an administrator. If it stays, move it to the Trash in Finder, which asks for your password. Then uninstall it here again to remove the rest.";
 
+const GUARDED: &str =
+    "macOS guards this folder, so its size is not known before it moves. macOS may ask you to allow it.";
+
 /// Parts of macOS that hold folders open only to notice changes in them.
 const WATCHERS: &[&str] = &["UserEventAgent"];
 
@@ -161,6 +167,21 @@ struct Measured {
     last_used: Option<i64>,
     is_readable: bool,
     holds_protected: bool,
+}
+
+impl Measured {
+    /// For a folder that can't be read without asking the user.
+    fn unknown() -> Self {
+        Measured {
+            is_folder: true,
+            allocated: 0,
+            frees_at_least: 0,
+            files: 0,
+            last_used: None,
+            is_readable: true,
+            holds_protected: false,
+        }
+    }
 }
 
 pub struct Uninstaller {
@@ -184,12 +205,11 @@ impl Uninstaller {
         apps::installed(&self.places.apps, self.places.spotlight)
     }
 
-    /// The installed apps that are not part of macOS, by name. Leaves out helpers that
-    /// apps keep in a Library folder.
+    /// The installed apps that are not part of macOS, by name. Leaves out helpers of
+    /// apps, which `find` still finds by their path.
     pub fn apps(&self) -> Vec<App> {
         let mut apps = self.installed();
-        let is_helper = |app: &App| app.path.iter().any(|part| part == "Library");
-        apps.retain(|app| !self.moves.rules.is_protected(&app.path) && !is_helper(app));
+        apps.retain(|app| !self.moves.rules.is_protected(&app.path) && !app.is_helper());
         apps
     }
 
@@ -315,7 +335,8 @@ impl Uninstaller {
                 stay(&item.path, format!("{} uses it too.", other.name));
                 continue;
             }
-            let measured = self.measure(&item.path, cancel)?;
+            let is_private = rules.is_container(&item.path);
+            let measured = if is_private { Measured::unknown() } else { self.measure(&item.path, cancel)? };
             if measured.holds_protected {
                 stay(&item.path, "It holds something that is on the never touch list.".into());
                 continue;
@@ -339,7 +360,12 @@ impl Uninstaller {
             }
             let inside = others.iter().find(|other| other.path.starts_with(&item.path));
             let note = inside.map(|other| format!("Another app is in here too: {}.", other.name));
-            items.extend(self::item(item, measured, note));
+            let note = note.or_else(|| is_private.then(|| GUARDED.to_owned()));
+            items.extend(self::item(item, measured, note).map(|item| Item {
+                is_private,
+                ticked: item.ticked && !is_private,
+                ..item
+            }));
         }
         for (place, (record, found_by)) in moved {
             match self.moves.can_remove(&record) {
@@ -352,7 +378,9 @@ impl Uninstaller {
                     files: record.files,
                     last_used: None,
                     found_by,
-                    ticked: found_by >= FoundBy::Id,
+                    // What is in Containers is never ticked, wherever it is now.
+                    ticked: found_by >= FoundBy::Id && !rules.is_protected(&record.original_path),
+                    is_private: false,
                     about: leftovers::ON_DRIVE,
                     note: None,
                     drive: Some(Drive {
@@ -519,9 +547,14 @@ impl Uninstaller {
                 record.volume_name
             ));
         }
-        let trashed_to = change::trash(&self.moves.rules, &*self.moves.trash, &item.path)
-            .map_err(|error| error.to_string())?;
-        let (path, allocated) = (item.path.clone(), item.allocated);
+        let (rules, trash) = (&self.moves.rules, &*self.moves.trash);
+        let result = if item.is_private {
+            change::trash_container(rules, trash, &item.path)
+        } else {
+            change::trash(rules, trash, &item.path).map(|trashed_to| (trashed_to, item.allocated))
+        };
+        let (trashed_to, allocated) = result.map_err(|error| error.to_string())?;
+        let path = item.path.clone();
         Ok(Some(Moved { path, trashed_to, allocated, inode: item.identity.1, record: None }))
     }
 
@@ -589,6 +622,7 @@ fn item(found: &Leftover, measured: Measured, note: Option<String>) -> Option<It
         last_used: measured.last_used,
         found_by: found.found_by,
         ticked: found.found_by == FoundBy::App || found.found_by == FoundBy::Id && note.is_none(),
+        is_private: false,
         about: found.about,
         note,
         drive: None,

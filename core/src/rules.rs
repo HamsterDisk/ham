@@ -644,6 +644,26 @@ impl Rules {
         {
             return Some(*class);
         }
+        self.protected_by_name(&path)
+    }
+
+    /// The private folder of one app, right in this user's Containers folder. It is
+    /// on the "never touch" list, and only uninstalling its app may move it.
+    pub fn is_container(&self, path: &Path) -> bool {
+        self.inside_home(path).is_some_and(|inside| {
+            let inside = inside.to_lowercase();
+            inside
+                .strip_prefix("library/containers/")
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        })
+    }
+
+    /// True for photo libraries and backups, which are off limits wherever they are.
+    pub(crate) fn is_protected_by_name(&self, path: &Path) -> bool {
+        self.protected_by_name(&normalize(path).to_lowercase()).is_some()
+    }
+
+    fn protected_by_name(&self, path: &str) -> Option<Class> {
         for part in path.split('/') {
             if [".photoslibrary", ".photolibrary", ".migratedphotolibrary", ".aplibrary"]
                 .iter()

@@ -5,6 +5,9 @@
 //! Things leave through the Trash. There are two exceptions: a backup that the
 //! user confirmed is no longer needed, and an empty folder or link that
 //! HamsterDisk made itself.
+//!
+//! There is one exception to the "never touch" list: uninstalling an app may move
+//! the private folder of that app in Containers to the Trash, and back.
 
 use std::fs;
 use std::io;
@@ -53,6 +56,58 @@ fn guard(rules: &Rules, path: &Path) -> io::Result<()> {
 pub(crate) fn trash(rules: &Rules, trash: &dyn Trash, path: &Path) -> io::Result<PathBuf> {
     guard(rules, path)?;
     trash.trash(path)
+}
+
+/// The private folder of one app in Containers itself, not a link to somewhere or
+/// something inside it.
+fn guard_container(rules: &Rules, path: &Path) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(refuse("can't be changed", path));
+    };
+    if parent.canonicalize()?.join(name) != path || !rules.is_container(path) {
+        return Err(refuse("is not the private folder of an app", path));
+    }
+    Ok(())
+}
+
+/// Moves the private folder of an app to the Trash, for an uninstall in which the
+/// user picked it. Reads all of it first, so nothing moves if macOS or the user
+/// doesn't allow that, or if a photo library is in it. Returns its size too.
+pub(crate) fn trash_container(rules: &Rules, trash: &dyn Trash, path: &Path) -> io::Result<(PathBuf, u64)> {
+    guard_container(rules, path)?;
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() {
+        return Err(refuse("is not a folder", path));
+    }
+    let allocated = check_container(rules, path, meta.dev())?;
+    Ok((trash.trash(path)?, allocated))
+}
+
+/// Its size on the disk.
+fn check_container(rules: &Rules, folder: &Path, device: u64) -> io::Result<u64> {
+    let mut allocated = 0;
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let meta = path.symlink_metadata()?;
+        if rules.is_protected_by_name(&path) {
+            return Err(refuse("is on the never touch list", &path));
+        }
+        if meta.dev() != device {
+            return Err(refuse("is on another disk", &path));
+        }
+        allocated += meta.blocks() * 512;
+        if meta.is_dir() {
+            allocated += check_container(rules, &path, device)?;
+        }
+    }
+    Ok(allocated)
+}
+
+/// Puts the private folder of an app back from the Trash.
+pub(crate) fn put_container_back(rules: &Rules, from: &Path, to: &Path) -> io::Result<()> {
+    guard(rules, from)?;
+    guard_container(rules, to)?;
+    platform::rename_without_replacing(from, to)
 }
 
 /// Renames an item. Fails if there is something at `to`.
@@ -257,6 +312,41 @@ mod tests {
         }
         assert!(rename(&rules, &home, &home.with_file_name("x")).is_err());
         assert!(home.join(".ssh/keys").exists());
+    }
+
+    /// Fails the test if something gets as far as the Trash.
+    struct NoTrash;
+
+    impl Trash for NoTrash {
+        fn trash(&self, path: &Path) -> io::Result<PathBuf> {
+            panic!("{} went to the Trash", path.display());
+        }
+    }
+
+    #[test]
+    fn only_the_whole_folder_of_an_app_leaves_containers() {
+        let (_temp, home, rules) = home();
+        let containers = home.join("Library/Containers");
+        fs::create_dir_all(containers.join("org.example.Notes/Data")).unwrap();
+        fs::create_dir_all(containers.join("org.example.Pics/Data/My.photoslibrary")).unwrap();
+        fs::create_dir_all(home.join("Library/Group Containers/group.x")).unwrap();
+        fs::create_dir(home.join(".ssh")).unwrap();
+        symlink(home.join(".ssh"), containers.join("link")).unwrap();
+        symlink(&containers, home.join("way")).unwrap();
+        for path in [
+            "Library/Containers",
+            "Library/Containers/org.example.Notes/Data",
+            "Library/Containers/org.example.Pics",
+            "Library/Containers/link",
+            "Library/Group Containers/group.x",
+            "way/org.example.Notes",
+            ".ssh",
+        ] {
+            assert!(trash_container(&rules, &NoTrash, &home.join(path)).is_err(), "{path}");
+        }
+        // Everything else still refuses it.
+        assert!(trash(&rules, &NoTrash, &containers.join("org.example.Notes")).is_err());
+        assert!(rename(&rules, &containers.join("org.example.Notes"), &home.join("x")).is_err());
     }
 
     #[test]

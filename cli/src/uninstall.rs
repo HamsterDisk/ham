@@ -21,6 +21,9 @@ pub struct Uninstall {
     /// The app: its name, its bundle ID, or the path to it. An app in the Trash works too
     #[arg(required_unless_present_any = ["undo", "waiting"])]
     app: Option<String>,
+    /// Also move what the app left behind, such as its data, settings and caches
+    #[arg(short, long)]
+    leftovers: bool,
     /// Show what would be moved, and stop there
     #[arg(long, conflicts_with = "yes")]
     dry_run: bool,
@@ -34,10 +37,10 @@ pub struct Uninstall {
     #[arg(long, value_name = "PATH")]
     keep: Vec<PathBuf>,
     /// Put an app and its data back: the last one, or one from `ham clean --history`
-    #[arg(long, value_name = "NUMBER", num_args = 0..=1, conflicts_with_all = ["app", "dry_run", "yes", "also", "keep"])]
+    #[arg(long, value_name = "NUMBER", num_args = 0..=1, conflicts_with_all = ["app", "leftovers", "dry_run", "yes", "also", "keep"])]
     undo: Option<Option<u64>>,
     /// Decide about data of uninstalled apps that waits for its drive
-    #[arg(long, conflicts_with_all = ["app", "dry_run", "also", "keep", "undo"])]
+    #[arg(long, conflicts_with_all = ["app", "leftovers", "dry_run", "also", "keep", "undo"])]
     waiting: bool,
 }
 
@@ -73,9 +76,11 @@ pub fn uninstall(options: Uninstall) -> Outcome {
         eprint!("\r\x1b[K");
     }
     let plan = plan?;
-    let ticks = ticks(&plan, &options.also, &options.keep)?;
+    // Of an app in the Trash, nothing else is left to move.
+    let with_leftovers = options.leftovers || plan.app.in_trash;
+    let ticks = ticks(&plan, with_leftovers, &options.also, &options.keep)?;
     let chosen: Vec<usize> = (0..ticks.len()).filter(|&number| ticks[number]).collect();
-    print_plan(&mut io::stdout().lock(), &plan, &ticks)?;
+    print_plan(&mut io::stdout().lock(), &plan, with_leftovers, &ticks)?;
     if options.dry_run {
         return Ok(true);
     }
@@ -104,9 +109,15 @@ pub fn uninstall(options: Uninstall) -> Outcome {
     print_report(&report?)
 }
 
-/// Which items go: the ticked ones, changed by the options.
-fn ticks(plan: &Plan, also: &[PathBuf], keep: &[PathBuf]) -> Result<Vec<bool>, Box<dyn Error>> {
-    let mut ticks: Vec<bool> = plan.items.iter().map(|item| item.ticked).collect();
+/// Which items go: only the app, or all ticked ones, changed by the options.
+fn ticks(
+    plan: &Plan,
+    with_leftovers: bool,
+    also: &[PathBuf],
+    keep: &[PathBuf],
+) -> Result<Vec<bool>, Box<dyn Error>> {
+    let goes = |item: &Item| item.ticked && (with_leftovers || item.path == plan.app.path);
+    let mut ticks: Vec<bool> = plan.items.iter().map(goes).collect();
     for (paths, tick) in [(also, true), (keep, false)] {
         for path in paths {
             let full = env::current_dir()?.join(path);
@@ -127,7 +138,7 @@ fn ticks(plan: &Plan, also: &[PathBuf], keep: &[PathBuf]) -> Result<Vec<bool>, B
     Ok(ticks)
 }
 
-fn print_plan(out: &mut impl Write, plan: &Plan, ticks: &[bool]) -> io::Result<()> {
+fn print_plan(out: &mut impl Write, plan: &Plan, with_leftovers: bool, ticks: &[bool]) -> io::Result<()> {
     let app = &plan.app;
     let version = app.version.as_ref().map(|version| format!(" {version}")).unwrap_or_default();
     let id = app.id.as_deref().unwrap_or("no bundle ID");
@@ -137,6 +148,9 @@ fn print_plan(out: &mut impl Write, plan: &Plan, ticks: &[bool]) -> io::Result<(
     }
     let mut last = None;
     for (item, ticked) in plan.items.iter().zip(ticks) {
+        if !with_leftovers && !ticked {
+            continue;
+        }
         if last != Some(item.about) {
             writeln!(out, "\n{}", item.about.title)?;
             for text in [item.about.effect, item.about.advice].into_iter().filter(|text| !text.is_empty()) {
@@ -146,7 +160,7 @@ fn print_plan(out: &mut impl Write, plan: &Plan, ticks: &[bool]) -> io::Result<(
         }
         let tick = if *ticked { "[x]" } else { "[ ]" };
         let slash = if item.is_folder { "/" } else { "" };
-        let size = human(item.allocated);
+        let size = if item.is_private { "?".to_owned() } else { human(item.allocated) };
         write!(out, "{tick} {size:>8}  {}{slash}", item.path.display())?;
         match &item.drive {
             Some(drive) if drive.connected => write!(out, ", on {}", drive.name)?,
@@ -163,7 +177,7 @@ fn print_plan(out: &mut impl Write, plan: &Plan, ticks: &[bool]) -> io::Result<(
             writeln!(out, "              {note}")?;
         }
     }
-    if !plan.stays.is_empty() {
+    if with_leftovers && !plan.stays.is_empty() {
         writeln!(out, "\nThese stay")?;
         for stays in &plan.stays {
             writeln!(out, "  {}\n      {}", stays.path.display(), stays.reason)?;
@@ -184,7 +198,15 @@ fn print_plan(out: &mut impl Write, plan: &Plan, ticks: &[bool]) -> io::Result<(
             "Frees between {least} and {most} on this Mac once the Trash is emptied. The rest is shared with copies or snapshots."
         )?;
     }
-    if ticks.contains(&false) {
+    let left: Vec<&Item> =
+        plan.items.iter().zip(ticks).filter(|(_, tick)| !**tick).map(|(item, _)| item).collect();
+    if !with_leftovers && !(left.is_empty() && plan.stays.is_empty()) {
+        let (count, size) = (items(left.len()), human(left.iter().map(|item| item.allocated).sum()));
+        writeln!(
+            out,
+            "What it left behind stays: {count}, {size}. To see and remove that too, add --leftovers."
+        )?;
+    } else if ticks.contains(&false) {
         writeln!(out, "To move an item without a tick too, add --also and its path.")?;
     }
     if chosen.iter().any(|item| item.drive.as_ref().is_some_and(|drive| !drive.connected)) {

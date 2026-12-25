@@ -40,6 +40,11 @@ pub(super) const ON_DRIVE: About = About {
     effect: "A folder that you moved to a drive. It can hold documents or projects that exist nowhere else.",
     advice: "Look inside first if you are not sure.",
 };
+const PRIVATE: About = About {
+    title: "Private app data",
+    effect: "What the app stored for you in a folder that macOS guards. Apps from the App Store keep nearly everything here, also documents that exist nowhere else.",
+    advice: "Look inside first if you are not sure.",
+};
 const HIDDEN: About = About {
     title: "Hidden folders in your home folder",
     effect: "Settings, sign-ins or downloads. Folders like these often belong to a command-line tool with the same name.",
@@ -88,7 +93,7 @@ enum Names {
 /// Folders in a Library folder where apps leave things.
 const PLACES: &[(&str, Names, About)] = &[
     ("Application Support", Names::Any, DATA),
-    ("Containers", Names::Ids, DATA),
+    ("Containers", Names::Ids, PRIVATE),
     ("Group Containers", Names::Ids, DATA),
     ("Application Scripts", Names::Ids, SCRIPTS),
     ("Caches", Names::Any, CACHES),
@@ -262,6 +267,8 @@ pub(super) fn shared_with<'a>(item: &Leftover, app: &App, others: &[&'a App]) ->
     let maker = item.path.parent().and_then(|parent| parent.file_name()?.to_str());
     let length = |app: &App| app.id.as_ref().map_or(0, String::len);
     let inside: Vec<String> = match item.path.symlink_metadata() {
+        // Looking into it makes macOS ask the user, and only one app uses it anyway.
+        _ if item.about == PRIVATE => Vec::new(),
         Ok(meta) if meta.is_dir() => names(&item.path).into_iter().map(|(_, name)| name).collect(),
         _ => Vec::new(),
     };
@@ -282,10 +289,10 @@ pub(super) fn shared_with<'a>(item: &Leftover, app: &App, others: &[&'a App]) ->
 /// Why an item can't go, whoever it belongs to.
 pub(super) fn off_limits(item: &Leftover, rules: &Rules) -> Option<&'static str> {
     let meta = item.path.symlink_metadata().ok()?;
-    if rules.is_protected(&item.path) {
-        let is_sandbox = item.path.iter().any(|part| part == "Containers" || part == "Group Containers");
-        return Some(if is_sandbox {
-            "On the never touch list: private data that macOS manages for the app. You can remove it yourself in Finder."
+    if rules.is_protected(&item.path) && !rules.is_container(&item.path) {
+        let is_shared = item.path.iter().any(|part| part == "Group Containers");
+        return Some(if is_shared {
+            "On the never touch list: private data that several apps can share. You can remove it yourself in Finder."
         } else {
             "On the never touch list."
         });
@@ -312,6 +319,7 @@ mod tests {
             id: Some(id.into()),
             version: None,
             in_trash: false,
+            is_background: false,
             names: [plain(name)].into(),
             ids: [id.to_lowercase()].into(),
         }

@@ -512,10 +512,14 @@ fn put_one_back(moved: &Moved, rules: &Rules) -> Result<(), String> {
     if parent.canonicalize().ok().as_deref() != Some(parent) {
         return Err("the folder it was in is gone".into());
     }
-    if rules.classify_path(&moved.path, meta.is_dir(), false).label == Label::DontTouch {
+    let result = if rules.is_container(&moved.path) {
+        change::put_container_back(rules, &moved.trashed_to, &moved.path)
+    } else if rules.classify_path(&moved.path, meta.is_dir(), false).label == Label::DontTouch {
         return Err("its old place is on the never touch list".into());
-    }
-    change::rename(rules, &moved.trashed_to, &moved.path).map_err(|error| {
+    } else {
+        change::rename(rules, &moved.trashed_to, &moved.path)
+    };
+    result.map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
             "there is a new item with this name now".into()
         } else {

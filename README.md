@@ -69,8 +69,9 @@ checked again right before it is moved. Space is freed when you empty the Trash.
 ## Uninstall an app
 
 ```bash
-ham uninstall "Some App" --dry-run      # show the app and everything it left behind
-ham uninstall "Some App"                # the same, then ask, then move to the Trash
+ham uninstall "Some App"                # move only the app to the Trash, after asking
+ham uninstall "Some App" --leftovers    # also what it left behind, after showing all of it
+ham uninstall "Some App" --leftovers --dry-run  # only show it
 ham uninstall "Some App" --also <path>  # also an item that has no tick
 ham uninstall "Some App" --keep <path>  # leave an item where it is
 ham uninstall --undo                    # put the last app and its data back
@@ -80,16 +81,24 @@ ham uninstall --waiting                 # decide about data that waited for its 
 Name the app as in Finder, by its bundle ID, or by its path. An app that is in the Trash
 already works too: then only what it left behind is listed.
 
+With `--leftovers`:
+
 - Items with the bundle ID of the app, or of a part of it, are ticked. This includes app
   data, so read the list first. It says for each kind what is lost.
 - Items where only the name or the start of the ID fits are shown without a tick.
 - What another installed app uses too stays. So does everything if there is a second copy
   of the app.
-- `~/Library/Containers`, `~/Library/Group Containers` and the rest of the "never touch"
-  list stay. They are listed, so that you can remove them in Finder.
+- The private data of the app in `~/Library/Containers` is shown without a tick and without
+  its size, because macOS asks you before a program may look inside. To move it too, name it
+  with `--also`.
+- `~/Library/Group Containers` and the rest of the "never touch" list stay. They are listed,
+  so that you can remove them in Finder.
+
+Always:
+
 - The app has to quit first. `ham` never quits it.
 - Apps from the App Store and from installers may belong to an administrator. Then move
-  the app to the Trash in Finder, and run `ham uninstall` for the rest.
+  the app to the Trash in Finder, and run `ham uninstall` again if you want to remove the rest.
 
 If the app has data that `ham stash` moved to a drive, that goes to the Trash of the drive.
 If the drive is not connected, the data waits, and `ham` asks you again when you run it with
