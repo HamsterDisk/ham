@@ -3,7 +3,7 @@
 //! It never deletes: an item that the Trash refuses stays where it is. Each item is checked against
 //! the safety rules twice, for the preview and again right before it is moved.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, Metadata};
 use std::io;
@@ -24,6 +24,9 @@ use crate::volume::volume;
 const RECORD: &str = "Library/Application Support/HamsterDisk/cleans.json";
 /// Where version 0.1 kept the last clean only.
 const OLD_RECORD: &str = "Library/Application Support/HamsterDisk/last-clean.json";
+
+/// Items up to this size are not worth a line either: they free nothing.
+const TOO_SMALL: u64 = 16 * 1024;
 
 /// Finder's own files, not worth a line in the preview.
 const IGNORED: &[&str] = &[".DS_Store", ".localized"];
@@ -77,10 +80,11 @@ pub enum LeftOutReason {
     NotYours,
 }
 
-/// A Safe item that can't be cleaned now.
+/// A Safe item that can't be cleaned now, or all of those in the folder of one app.
 #[derive(Debug, Clone, Serialize)]
 pub struct LeftOut {
     pub path: PathBuf,
+    pub items: usize,
     pub allocated: u64,
     pub reason: LeftOutReason,
     /// The program that uses it.
@@ -223,6 +227,7 @@ pub fn plan(targets: &[PathBuf], home: &Path, cancel: &CancelToken) -> Result<Pl
             items.extend(file_item(&target, &meta, class));
         }
     }
+    items.retain(|item| item.allocated > TOO_SMALL);
     items.sort_by(|a, b| a.path.cmp(&b.path));
     let mut last: Option<PathBuf> = None;
     items.retain(|item| {
@@ -243,19 +248,26 @@ pub fn plan(targets: &[PathBuf], home: &Path, cancel: &CancelToken) -> Result<Pl
         return Err(CleanError::Cancelled);
     }
 
-    let mut in_use = users_of(&items)?;
-    let mut left_out = Vec::new();
+    let in_use = users_of(&items, &rules)?;
+    let mut left_out: Vec<LeftOut> = Vec::new();
     items.retain(|item| {
-        let used_by = in_use.remove(&item.path);
         let is_mine = item.path.symlink_metadata().is_ok_and(|meta| meta.uid() == user());
-        let reason = match (is_mine, &used_by) {
-            (false, _) => LeftOutReason::NotYours,
-            (true, Some(_)) => LeftOutReason::InUse,
+        let (path, reason, used_by) = match (is_mine, in_use.get(&item.path)) {
+            (false, _) => (item.path.clone(), LeftOutReason::NotYours, None),
+            (true, Some(name)) => (unit(&item.path, &rules), LeftOutReason::InUse, Some(name.clone())),
             (true, None) => return true,
         };
-        left_out.push(LeftOut { path: item.path.clone(), allocated: item.allocated, reason, used_by });
+        // One line for everything that quitting an app would add.
+        match left_out.iter_mut().find(|left_out| left_out.path == path && left_out.reason == reason) {
+            Some(same) => {
+                same.items += 1;
+                same.allocated += item.allocated;
+            }
+            None => left_out.push(LeftOut { path, items: 1, allocated: item.allocated, reason, used_by }),
+        }
         false
     });
+    left_out.sort_by_key(|left_out| std::cmp::Reverse(left_out.allocated));
     Ok(Plan { items, left_out })
 }
 
@@ -303,7 +315,7 @@ pub fn clean(
     refuse_root()?;
     let home = resolve(home)?;
     let rules = Rules::new(&home);
-    let in_use = users_of(items)?;
+    let in_use = users_of(items, &rules)?;
     let free = || volume(&home).map_or(0, |volume| volume.free);
     let mut report = Report { free_before: free(), ..Report::default() };
     if items.is_empty() {
@@ -521,22 +533,33 @@ fn check_again(item: &Item, home: &Path, rules: &Rules) -> Result<(), String> {
     if scan.is_safe() { Ok(()) } else { Err("it now holds something that is not Safe".into()) }
 }
 
-/// The items that a running program has open, with the name of one program.
-fn users_of(items: &[Item]) -> Result<HashMap<PathBuf, String>, CleanError> {
+/// What a program uses as a whole. An app that has any of its data open can open
+/// the rest at any time, so for items in there it is the whole folder of the app.
+fn unit(path: &Path, rules: &Rules) -> PathBuf {
+    const APP_DATA: &str = "Library/Application Support/";
+    let below_app = rules.inside_home(path).and_then(|inside| {
+        let (_, below) = inside.strip_prefix(APP_DATA)?.split_once('/')?;
+        Some(below.split('/').count())
+    });
+    path.ancestors().nth(below_app.unwrap_or(0)).unwrap_or(path).to_path_buf()
+}
+
+/// The items that a running program uses, with the name of one program.
+fn users_of(items: &[Item], rules: &Rules) -> Result<HashMap<PathBuf, String>, CleanError> {
     if items.is_empty() {
         return Ok(HashMap::new());
     }
     let open = platform::open_files().map_err(CleanError::UseUnknown)?;
-    let mut used = HashMap::new();
-    let wanted: std::collections::HashSet<&Path> = items.iter().map(|item| &*item.path).collect();
-    for (program, path) in open {
-        for folder in path.ancestors() {
-            if wanted.contains(folder) {
-                used.entry(folder.to_path_buf()).or_insert_with(|| program.clone());
-            }
+    let units: Vec<PathBuf> = items.iter().map(|item| unit(&item.path, rules)).collect();
+    let wanted: HashSet<&Path> = units.iter().map(PathBuf::as_path).collect();
+    let mut used: HashMap<&Path, &String> = HashMap::new();
+    for (program, path) in &open {
+        for folder in path.ancestors().filter(|folder| wanted.contains(folder)) {
+            used.entry(folder).or_insert(program);
         }
     }
-    Ok(used)
+    let in_use = items.iter().zip(&units);
+    Ok(in_use.filter_map(|(item, unit)| Some((item.path.clone(), (*used.get(&**unit)?).clone()))).collect())
 }
 
 fn load_history(home: &Path) -> io::Result<Vec<PastClean>> {

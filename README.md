@@ -42,7 +42,8 @@ some apps keep more than a cache there. Each kind of item says what stops workin
 it, and whether cleaning it is worth it. Folders of projects that somebody worked on in
 the last 30 days are left out. Folders such
 as `node_modules` count only in a Git repository, because installed programs have them
-too and can't rebuild them. Items that a program is using are left out. Every item is
+too and can't rebuild them. Items that a program is using are left out, and so
+are all caches in the data folder of an app that is running. Every item is
 checked again right before it is moved. Space is freed when you empty the Trash.
 
 ## Move to an SSD (beta)

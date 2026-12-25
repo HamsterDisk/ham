@@ -292,7 +292,8 @@ fn print_plan(out: &mut impl Write, plan: &Plan, active: &[Item]) -> io::Result<
             (_, Some(program)) => format!("{program} is using it"),
             (_, None) => "in use".to_owned(),
         };
-        writeln!(out, "Left out: {} ({}), {why}.", item.path.display(), human(item.allocated))?;
+        let (path, size) = (item.path.display(), human(item.allocated));
+        writeln!(out, "Left out: {path} ({}, {size}), {why}.", items(item.items))?;
     }
     Ok(())
 }

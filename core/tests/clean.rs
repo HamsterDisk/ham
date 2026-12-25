@@ -395,3 +395,39 @@ fn projects_nobody_works_on_are_told_apart() {
     home.file("Library/Logs/x");
     assert_eq!(home.plan("Library").items[0].project, None);
 }
+
+#[test]
+fn a_running_app_keeps_all_of_its_caches() {
+    let home = Home::new();
+    let app = "Library/Application Support/Editor";
+    home.file(&format!("{app}/User/settings"));
+    home.file(&format!("{app}/CachedData/x"));
+    home.file(&format!("{app}/logs/x"));
+    home.file("Library/Application Support/Other/User/settings");
+    home.file("Library/Application Support/Other/logs/x");
+    let before = home.plan("Library");
+    assert_eq!(before.items.len(), 3);
+
+    // Nothing in the caches themselves is open.
+    let _open = File::open(home.path.join(app).join("User/settings")).unwrap();
+    let plan = home.plan("Library");
+    assert_eq!(home.paths(&plan), ["Library/Application Support/Other/logs"]);
+    assert_eq!(plan.left_out.len(), 1);
+    let left_out = &plan.left_out[0];
+    assert_eq!((&left_out.path, left_out.items), (&home.path.join(app), 2));
+    assert!(left_out.allocated >= 40_000);
+
+    // The app was started after the preview.
+    let report = home.clean(&before);
+    assert_eq!((report.moved.len(), report.kept.len()), (1, 2));
+    assert!(home.path.join(app).join("CachedData/x").exists());
+}
+
+#[test]
+fn items_that_free_nothing_are_not_listed() {
+    let home = Home::new();
+    fs::write(home.file("Library/Logs/small.log"), "x").unwrap();
+    fs::write(home.file("Library/Logs/small/x.log"), "x").unwrap();
+    home.file("Library/Logs/big.log");
+    assert_eq!(home.paths(&home.plan("Library")), ["Library/Logs/big.log"]);
+}
