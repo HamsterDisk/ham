@@ -141,7 +141,7 @@ impl Moves {
         let place = &record.original_path;
         let parent = place.parent().unwrap_or(place);
         if parent.canonicalize().ok().as_deref() != Some(parent) {
-            return refuse("the folder its link was in is gone");
+            return refuse("the folder its link was in is gone. If that was uninstalled too, put it back first");
         }
         if place.symlink_metadata().is_ok() && !change::is_link_to(place, &record.link_target) {
             return refuse("there is a new item with this name now");

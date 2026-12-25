@@ -184,10 +184,20 @@ impl Uninstaller {
         apps::installed(&self.places.apps, self.places.spotlight)
     }
 
-    /// The installed apps that are not part of macOS, by name.
+    /// The installed apps that are not part of macOS, by name. Leaves out helpers that
+    /// apps keep in a Library folder.
     pub fn apps(&self) -> Vec<App> {
         let mut apps = self.installed();
-        apps.retain(|app| !self.moves.rules.is_protected(&app.path));
+        let is_helper = |app: &App| app.path.iter().any(|part| part == "Library");
+        apps.retain(|app| !self.moves.rules.is_protected(&app.path) && !is_helper(app));
+        apps
+    }
+
+    /// Apps in the user's Trash, for what they left behind.
+    pub fn trashed(&self) -> Vec<App> {
+        let trash = std::fs::read_dir(self.moves.home.join(".Trash")).into_iter().flatten().flatten();
+        let mut apps: Vec<App> = trash.filter_map(|entry| App::read(&entry.path())).collect();
+        apps.sort_by_key(|app| app.name.to_lowercase());
         apps
     }
 
@@ -215,8 +225,7 @@ impl Uninstaller {
                 return refuse(format!("there are several. Name one by its path:\n{}", paths.join("\n")));
             }
         }
-        let trash = std::fs::read_dir(self.moves.home.join(".Trash")).into_iter().flatten().flatten();
-        if let Some(app) = trash.filter_map(|entry| App::read(&entry.path())).find(fits) {
+        if let Some(app) = self.trashed().into_iter().find(fits) {
             return Ok(app);
         }
         let close: Vec<_> = installed
