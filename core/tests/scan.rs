@@ -153,6 +153,7 @@ fn labels_come_from_rules_and_rise_to_parents() {
     let home = Home::new();
     home.file("Library/Caches/app/blob", MB);
     home.file("Library/Keychains/login.keychain-db", 10);
+    home.file("code/.git/HEAD", 10);
     home.file("code/web/package.json", 10);
     home.file("code/web/node_modules/x/index.js", 10);
     home.file("code/old/node_modules/x/index.js", 10);

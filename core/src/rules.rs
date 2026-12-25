@@ -42,6 +42,8 @@ pub struct Class {
     pub label: Label,
     pub category: Category,
     pub reason: &'static str,
+    /// What stops working, or gets slower, once the item is gone.
+    pub effect: &'static str,
     /// False for the fallback, which children do not inherit as a match.
     matched: bool,
 }
@@ -50,11 +52,25 @@ const UNMATCHED: Class = Class {
     label: Label::CheckFirst,
     category: Category::Other,
     reason: "No rule covers this, so look inside before you remove it.",
+    effect: "",
     matched: false,
 };
 
 const fn class(label: Label, category: Category, reason: &'static str) -> Class {
-    Class { label, category, reason, matched: true }
+    let effect = match category {
+        Category::Cache => "Apps can be slower the next time, while they create or download this again.",
+        Category::Logs => "Nothing stops working, but the old log entries are gone.",
+        Category::BuildOutput => "This project won't run until you build it again.",
+        Category::Dependencies => "This project won't run until you install its packages again.",
+        _ => "",
+    };
+    Class { label, category, reason, effect, matched: true }
+}
+
+impl Class {
+    const fn effect(self, effect: &'static str) -> Class {
+        Class { effect, ..self }
+    }
 }
 
 use Category as C;
@@ -62,6 +78,11 @@ use Label::{CheckFirst, DontTouch, Safe};
 
 const APP_CACHE: &str = "Apps rebuild their caches when they need them.";
 const REDOWNLOAD: &str = "Downloaded packages. The tool downloads them again when needed.";
+const REFETCH: &str =
+    "Your projects keep working. The next install or build needs the internet and takes longer.";
+const TEST_BROWSERS: Class =
+    class(Safe, C::Cache, "Browsers downloaded for automated tests. The tool can download them again.")
+        .effect("Browser tests and scripts won't run until you install these browsers again.");
 const MODELS: &str = "Downloaded AI models. Large to download again, and some may no longer be available.";
 
 /// Paths relative to a home folder. The most specific match on a path wins.
@@ -80,6 +101,9 @@ const HOME_RULES: &[(&str, Class)] = &[
         "Library/Caches/pypoetry/virtualenvs",
         class(CheckFirst, C::Dependencies, "Python environments that your projects use."),
     ),
+    ("Library/Caches/ms-playwright", TEST_BROWSERS),
+    ("Library/Caches/Cypress", TEST_BROWSERS),
+    (".cache/puppeteer", TEST_BROWSERS),
     ("Library/Logs", class(Safe, C::Logs, "Logs written by apps. New ones are created as needed.")),
     (".cache", class(Safe, C::Cache, APP_CACHE)),
     ("Library/Caches/llama.cpp", class(CheckFirst, C::AiModels, MODELS)),
@@ -93,13 +117,13 @@ const HOME_RULES: &[(&str, Class)] = &[
     (".cache/whisper", class(CheckFirst, C::AiModels, MODELS)),
     (".ollama", class(CheckFirst, C::AiModels, MODELS)),
     (".lmstudio", class(CheckFirst, C::AiModels, MODELS)),
-    (".npm/_cacache", class(Safe, C::Cache, REDOWNLOAD)),
+    (".npm/_cacache", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
     (".npm/_logs", class(Safe, C::Logs, "Logs written by npm.")),
-    (".gradle/caches", class(Safe, C::Cache, REDOWNLOAD)),
-    (".cargo/registry", class(Safe, C::Cache, REDOWNLOAD)),
-    (".cargo/git", class(Safe, C::Cache, REDOWNLOAD)),
-    ("go/pkg/mod", class(Safe, C::Cache, REDOWNLOAD)),
-    ("Library/pnpm/store", class(Safe, C::Cache, REDOWNLOAD)),
+    (".gradle/caches", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
+    (".cargo/registry", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
+    (".cargo/git", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
+    ("go/pkg/mod", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
+    ("Library/pnpm/store", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
     (
         ".m2/repository",
         class(
@@ -114,7 +138,8 @@ const HOME_RULES: &[(&str, Class)] = &[
     ),
     (
         "Library/Developer/Xcode/DerivedData",
-        class(Safe, C::BuildOutput, "Xcode build output. The next build creates it again."),
+        class(Safe, C::BuildOutput, "Xcode build output. The next build creates it again.")
+            .effect("Nothing stops working, but the next build in Xcode takes longer."),
     ),
     (
         "Library/Developer/Xcode/iOS DeviceSupport",
@@ -200,7 +225,12 @@ const PROJECT_RULES: &[(&str, &[&str], Class)] = &[
         &["package.json"],
         class(Safe, C::BuildOutput, "Nuxt build output. The next build creates it again."),
     ),
-    (".turbo", &["package.json"], class(Safe, C::Cache, "Turborepo cache. The next build creates it again.")),
+    (
+        ".turbo",
+        &["package.json"],
+        class(Safe, C::Cache, "Turborepo cache. The next build creates it again.")
+            .effect("Nothing stops working, but the next build takes longer."),
+    ),
     (
         ".build",
         &["Package.swift"],
@@ -210,9 +240,23 @@ const PROJECT_RULES: &[(&str, &[&str], Class)] = &[
     (
         ".gradle",
         &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
-        class(Safe, C::Cache, "Gradle's project cache. The next build creates it again."),
+        class(Safe, C::Cache, "Gradle's project cache. The next build creates it again.")
+            .effect("Nothing stops working, but the next build takes longer."),
     ),
 ];
+
+/// Looks like one of the folders above, but nothing shows that somebody develops
+/// the project. An installed program has the same files, and can't rebuild them.
+const fn maybe_a_program(category: Category) -> Class {
+    class(
+        CheckFirst,
+        category,
+        "This may be part of an installed program, which stops working without it. Only projects in a Git repository are Safe.",
+    )
+}
+
+/// Installers keep each version of a program in a folder like these.
+const VERSION_FOLDERS: &[&str] = &["versions", "releases"];
 
 /// Files that show a folder is a Chromium profile. Browsers and Electron apps,
 /// such as Claude, Notion and VS Code, all have these.
@@ -269,6 +313,12 @@ const LOCAL_HISTORY: Class = class(
 const BROWSER_PROFILE: Class =
     class(CheckFirst, C::AppData, "A browser profile. It can hold sign-ins, history and settings.");
 
+const PYTHON: Class = class(
+    CheckFirst,
+    C::Dependencies,
+    "A Python environment. Programs and projects that use it stop working without it.",
+);
+
 /// Folders that apps and macOS expect to find. Clean empties them, item by item.
 const KEPT_IN_HOME: &[&str] = &["Library/Caches", "Library/Logs", ".cache"];
 const KEPT: &[&str] = &["/Library/Caches", "/Library/Logs"];
@@ -308,13 +358,14 @@ const TIME_MACHINE: Class =
 #[derive(Debug, Clone)]
 pub struct Rules {
     home: String,
+    exists: fn(&Path) -> bool,
 }
 
 impl Rules {
     /// `home` must have its symlinks resolved. Rules for home folders also apply
     /// to every folder in `/Users`.
     pub fn new(home: &Path) -> Self {
-        Rules { home: normalize(home) }
+        Rules { home: normalize(home), exists: |path| path.symlink_metadata().is_ok() }
     }
 
     /// Classifies an item by its whole path, reading what the folders above it
@@ -352,7 +403,13 @@ impl Rules {
         if class.label == Safe {
             let profile =
                 holds("Preferences") && (holds("Cookies") || holds("Login Data") || holds("History"));
-            return if profile || holds("Local State") { BROWSER_PROFILE } else { class };
+            return if profile || holds("Local State") {
+                BROWSER_PROFILE
+            } else if holds("pyvenv.cfg") {
+                PYTHON
+            } else {
+                class
+            };
         }
         // Python environments carry the mark too, but nothing recreates those by
         // itself. A repository is somebody's work, whatever it is marked as.
@@ -438,7 +495,8 @@ impl Rules {
                     *folder == name && evidence.iter().any(|file| has_sibling(file))
                 });
                 if let Some((_, _, class)) = rule {
-                    return *class;
+                    let is_project = !self.in_project_area(&path) || self.is_developed(&path);
+                    return if is_project { *class } else { maybe_a_program(class.category) };
                 }
             }
         }
@@ -491,6 +549,21 @@ impl Rules {
         })
     }
 
+    /// True if a folder made by project tools belongs to a project that somebody
+    /// develops: one in a Git repository. A repository of the whole home folder,
+    /// as some people keep for their settings, says nothing.
+    fn is_developed(&self, path: &str) -> bool {
+        let Some(tail) = home_tail(path, &self.home, "/Users/") else { return false };
+        let mut parents: Vec<&str> = tail.split('/').collect();
+        parents.pop();
+        !parents.iter().any(|part| VERSION_FOLDERS.contains(part))
+            && Path::new(path)
+                .ancestors()
+                .skip(1)
+                .take(parents.len())
+                .any(|folder| (self.exists)(&folder.join(".git")))
+    }
+
     /// Project rules match by name, so they apply only where people keep
     /// projects. A `node_modules` inside an app or an editor extension is part
     /// of that program, and nobody can rebuild it from there.
@@ -499,7 +572,9 @@ impl Rules {
         let Some((parents, _)) = tail.rsplit_once('/') else { return false };
         !is_in(parents, "Library")
             && !is_in(parents, "Applications")
-            && !parents.split('/').any(|part| part.starts_with('.') || part.ends_with(".app"))
+            && !parents
+                .split('/')
+                .any(|part| part.starts_with('.') || part.ends_with(".app") || part == "node_modules")
     }
 }
 
@@ -540,8 +615,17 @@ fn home_tail<'a>(path: &'a str, home: &str, users: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
 
+    /// `code` and `Documents/app` are Git repositories. So is the home folder.
+    fn rules() -> Rules {
+        let exists = |path: &Path| {
+            let repositories = ["/Users/me/.git", "/Users/me/code/.git", "/Users/me/Documents/app/.git"];
+            repositories.iter().any(|git| path == Path::new(git))
+        };
+        Rules { exists, ..Rules::new(Path::new("/Users/me")) }
+    }
+
     fn label(path: &str, siblings: &[&str]) -> Label {
-        let rules = Rules::new(Path::new("/Users/me"));
+        let rules = rules();
         let mut current = UNMATCHED;
         let mut so_far = PathBuf::new();
         for part in Path::new(&normalize(Path::new(path))).components() {
@@ -585,6 +669,46 @@ mod tests {
         assert_eq!(label("/Users/me/code/app/node_modules", &[]), CheckFirst);
         assert_eq!(label("/Users/me/Documents/app/target", &["Cargo.toml"]), Safe);
         assert_eq!(label("/Users/me/photos/target", &["package.json"]), CheckFirst);
+    }
+
+    #[test]
+    fn project_folders_need_a_repository() {
+        let safe = |path: &str| label(&format!("/Users/me/{path}"), &["package.json", "Cargo.toml"]) == Safe;
+        assert!(safe("code/node_modules"));
+        assert!(safe("code/deep/down/web/node_modules"));
+        // A program installed with Ghost-CLI, and a folder that could be either.
+        assert!(!safe("site/versions/5.32.0/node_modules"));
+        assert!(!safe("site/content/themes/one/node_modules"));
+        for name in ["node_modules", "target", ".next", "Pods"] {
+            assert!(!safe(&format!("Downloads/thing/{name}")), "{name}");
+        }
+        // Versions of a program that was put inside a repository.
+        assert!(!safe("code/site/versions/5.32.0/node_modules"));
+        assert!(!safe("code/app/releases/20260101/node_modules"));
+        // Neither the outer nor any inner folder of an installed program.
+        assert!(!safe("site/versions/5.32.0/node_modules/x/node_modules"));
+    }
+
+    #[test]
+    fn other_dependency_folders_are_not_safe() {
+        for name in ["vendor", ".venv", "venv", "env"] {
+            let siblings = ["package.json", "composer.json", "go.mod", "requirements.txt", "pyproject.toml"];
+            assert_eq!(label(&format!("/Users/me/code/{name}"), &siblings), CheckFirst, "{name}");
+        }
+        // A Python environment, even among caches.
+        let cache = class(Safe, C::Cache, "");
+        let holds = |name: &str| name == "pyvenv.cfg";
+        let inside = rules().by_contents(Path::new("/Users/me/.cache/x"), cache, &holds, &|| false);
+        assert_eq!(inside.label, CheckFirst);
+    }
+
+    #[test]
+    fn every_safe_rule_says_what_happens_without_it() {
+        let named = HOME_RULES.iter().chain(ABSOLUTE_RULES).map(|(_, class)| class);
+        let found = PROJECT_RULES.iter().chain(APP_DATA_RULES).map(|(_, _, class)| class);
+        for class in named.chain(found).chain([&TAGGED]).filter(|class| class.label == Safe) {
+            assert!(!class.effect.is_empty(), "{}", class.reason);
+        }
     }
 
     #[test]

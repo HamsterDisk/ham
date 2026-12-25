@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Kind, Method, MoveError, Record, Result, npm};
 use crate::platform;
-use crate::rules::{Label, Rules};
+use crate::rules::{Category, Label, Rules};
 
 /// macOS or many programs expect these to be real folders.
 const STANDARD: &[&str] = &[
@@ -155,7 +155,7 @@ pub(super) fn check(rules: &Rules, home: &Path, folder: &Path, records: &[Record
         .unwrap_or(folder)
         .iter()
         .any(|name| name.to_str().is_some_and(|name| rules.is_project_part(name)));
-    if parts_of_project && class.label == Label::Safe {
+    if parts_of_project && matches!(class.category, Category::BuildOutput | Category::Dependencies) {
         return refuse("This folder is part of a project. Move the whole project instead.");
     }
     let is_project = PROJECT.iter().any(|name| holds(folder, name));

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use hamsterdisk_core::clean::{LeftOutReason, Plan, Report, SystemTrash, clean, plan, put_back};
+use hamsterdisk_core::clean::{LeftOutReason, Plan, Report, SystemTrash, clean, history, plan, put_back};
 use hamsterdisk_core::size::human;
 use hamsterdisk_core::{
     CancelToken, Label, NodeKind, Scan, ScanOptions, SkipReason, ViewNode, ViewOptions, scan,
@@ -49,9 +49,12 @@ enum Command {
         /// Move without asking
         #[arg(short, long)]
         yes: bool,
-        /// Put the items of the last clean back
-        #[arg(long, conflicts_with_all = ["paths", "dry_run", "yes"])]
-        undo: bool,
+        /// Put the items of a clean back: the last one, or one from --history
+        #[arg(long, value_name = "NUMBER", num_args = 0..=1, conflicts_with_all = ["dry_run", "yes"])]
+        undo: Option<Option<u64>>,
+        /// List the cleans that can still be undone
+        #[arg(long, conflicts_with_all = ["paths", "dry_run", "yes", "undo"])]
+        history: bool,
     },
     /// Move a folder to an external SSD. It keeps working from its old place. (Beta)
     Stash(moving::Stash),
@@ -72,7 +75,8 @@ fn main() -> ExitCode {
         Command::Scan { path, depth, top, deep, json } => {
             run_scan(path, depth, top, deep, json).map(|()| true)
         }
-        Command::Clean { undo: true, .. } => run_undo(),
+        Command::Clean { undo: Some(id), .. } => run_undo(id),
+        Command::Clean { history: true, .. } => run_history(),
         Command::Clean { paths, dry_run, yes, .. } => run_clean(paths, dry_run, yes),
         Command::Stash(options) => moving::stash(options),
         Command::Fetch(options) => moving::fetch(options),
@@ -178,14 +182,37 @@ fn run_clean(paths: Vec<PathBuf>, dry_run: bool, yes: bool) -> Result<bool, Box<
     if !report.moved.is_empty() {
         print_free_space(&mut out, &report)?;
         writeln!(out, "Items in the Trash still use space. Empty the Trash in Finder to free it.")?;
-        writeln!(out, "To put them back before that, run: ham clean --undo")?;
+        writeln!(out, "To put them back before that, run: ham clean --undo {}", report.id)?;
     }
     Ok(report.kept.is_empty())
 }
 
-fn run_undo() -> Result<bool, Box<dyn std::error::Error>> {
+fn run_history() -> Result<bool, Box<dyn std::error::Error>> {
     let home = env::home_dir().ok_or("can't find your home folder")?;
-    let report = put_back(&home)?;
+    let history = history(&home)?;
+    let mut out = io::stdout().lock();
+    for past in &history {
+        writeln!(
+            out,
+            "{}  {}, {}. To undo: ham clean --undo {}",
+            past.when(),
+            items(past.moved.len()),
+            human(past.allocated()),
+            past.id
+        )?;
+        for moved in &past.moved {
+            writeln!(out, "  {}", moved.path.display())?;
+        }
+    }
+    if history.is_empty() {
+        writeln!(out, "There is no clean to undo.")?;
+    }
+    Ok(true)
+}
+
+fn run_undo(id: Option<u64>) -> Result<bool, Box<dyn std::error::Error>> {
+    let home = env::home_dir().ok_or("can't find your home folder")?;
+    let report = put_back(&home, id)?;
     let mut out = io::stdout().lock();
     writeln!(out, "Put {} ({}) back.", items(report.moved.len()), human(report.allocated()))?;
     print_kept(&mut out, &report)?;
@@ -199,7 +226,7 @@ fn print_plan(out: &mut impl Write, plan: &Plan) -> io::Result<()> {
     for item in &plan.items {
         let slash = if item.is_folder { "/" } else { "" };
         writeln!(out, "{:>8}  {}{slash}", human(item.allocated), item.path.display())?;
-        writeln!(out, "{:>8}  {}", "", item.reason)?;
+        writeln!(out, "{:>8}  {} {}", "", item.reason, item.effect)?;
     }
     if !plan.items.is_empty() {
         let (least, most) = (human(plan.frees_at_least()), human(plan.allocated()));

@@ -85,7 +85,7 @@ fn uses_the_trash_of_the_same_disk() {
     // In the Trash they still take up space.
     assert!(report.free_after < report.free_before + 8_000_000);
 
-    let undone = put_back(&home).unwrap();
+    let undone = put_back(&home, None).unwrap();
     assert_eq!(undone.moved.len(), 2, "{:?}", undone.kept);
     assert_eq!(fs::read(caches.join("one/blob")).unwrap().len(), 8_000_000);
 }

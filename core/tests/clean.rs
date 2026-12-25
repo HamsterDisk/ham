@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use hamsterdisk_core::CancelToken;
-use hamsterdisk_core::clean::{CleanError, LeftOutReason, Plan, Report, Trash, clean, plan, put_back};
+use hamsterdisk_core::clean::{
+    CleanError, LeftOutReason, Plan, Report, Trash, clean, history, plan, put_back,
+};
 use tempfile::TempDir;
 
 /// Stands in for the macOS Trash.
@@ -92,6 +94,7 @@ fn a_plan_lists_only_safe_items_and_changes_nothing() {
     home.file("Library/Caches/Google/AndroidStudio2026.1/index/data");
     home.file("Library/Keychains/login");
     home.file("Documents/letter");
+    home.file("code/.git/HEAD");
     home.file("code/web/package.json");
     home.file("code/web/node_modules/x/index.js");
     home.file("code/old/node_modules/x/index.js");
@@ -128,6 +131,7 @@ fn cleaning_moves_items_to_the_trash_whole_and_keeps_the_rest() {
 #[test]
 fn one_folder_or_file_can_be_the_target() {
     let home = Home::new();
+    home.file("code/.git/HEAD");
     home.file("code/web/package.json");
     home.file("code/web/node_modules/x/index.js");
     home.file("Library/Caches/app/blob");
@@ -214,6 +218,7 @@ fn an_item_that_changed_since_the_preview_is_kept() {
     for name in ["replaced", "linked", "history", "gone"] {
         home.file(&format!("Library/Caches/{name}/blob"));
     }
+    home.file("code/.git/HEAD");
     home.file("code/web/package.json");
     home.file("code/web/node_modules/x/index.js");
     home.file("code/moved/package.json");
@@ -250,7 +255,7 @@ fn a_refused_item_stays_and_the_others_go_on() {
 }
 
 #[test]
-fn the_last_clean_can_be_put_back() {
+fn a_clean_can_be_put_back() {
     let home = Home::new();
     let one = home.file("Library/Caches/one/blob");
     let two = home.file("Library/Caches/two/blob");
@@ -263,14 +268,14 @@ fn the_last_clean_can_be_put_back() {
     let emptied = report.moved.iter().find(|moved| three.starts_with(&moved.path)).unwrap();
     fs::remove_dir_all(&emptied.trashed_to).unwrap();
 
-    let undone = put_back(&home.path).unwrap();
+    let undone = put_back(&home.path, None).unwrap();
     assert_eq!((undone.moved.len(), undone.kept.len()), (1, 2));
     assert_eq!(fs::read(&one).unwrap().len(), 20_000);
     assert_eq!(fs::read(&two).unwrap(), b"new");
 
     // What could not go back can be tried again.
     fs::remove_dir_all(two.parent().unwrap()).unwrap();
-    assert_eq!(put_back(&home.path).unwrap().moved.len(), 1);
+    assert_eq!(put_back(&home.path, None).unwrap().moved.len(), 1);
     assert_eq!(fs::read(&two).unwrap().len(), 20_000);
 }
 
@@ -283,5 +288,85 @@ fn without_a_record_for_undo_nothing_is_moved() {
     home.file("Library/Application Support");
     assert!(clean(&plan.items, &home.path, &home.trash, &mut |_| {}).is_err());
     assert!(blob.exists());
-    assert!(matches!(put_back(&home.path), Err(CleanError::NothingToPutBack)));
+    assert!(matches!(put_back(&home.path, None), Err(CleanError::NoRecord(_))));
+    assert!(matches!(put_back(&Home::new().path, None), Err(CleanError::NothingToPutBack)));
+}
+
+#[test]
+fn every_clean_can_be_put_back_not_only_the_last() {
+    let home = Home::new();
+    let first = home.file("Library/Caches/first/blob");
+    let one = home.clean(&home.plan("Library/Caches"));
+    let second = home.file("Library/Caches/second/blob");
+    let two = home.clean(&home.plan("Library/Caches"));
+    let third = home.file("Library/Caches/third/blob");
+    let three = home.clean(&home.plan("Library/Caches"));
+    let ids = |home: &Home| history(&home.path).unwrap().iter().map(|past| past.id).collect::<Vec<_>>();
+    assert_eq!(ids(&home), [one.id, two.id, three.id]);
+
+    // One in the middle, by its id.
+    assert_eq!(put_back(&home.path, Some(two.id)).unwrap().moved.len(), 1);
+    assert!(second.exists() && !first.exists() && !third.exists());
+    assert!(matches!(put_back(&home.path, Some(two.id)), Err(CleanError::NothingToPutBack)));
+
+    // The latest was removed from the Trash, so it must not block the way.
+    fs::remove_dir_all(&three.moved[0].trashed_to).unwrap();
+    assert_eq!(ids(&home), [one.id]);
+    assert_eq!(put_back(&home.path, None).unwrap().id, one.id);
+    assert!(first.exists());
+    assert!(ids(&home).is_empty());
+}
+
+#[test]
+fn the_record_of_version_0_1_still_counts() {
+    let home = Home::new();
+    let blob = home.file("Library/Caches/one/blob");
+    let report = home.clean(&home.plan("Library/Caches"));
+    let folder = home.path.join("Library/Application Support/HamsterDisk");
+    fs::remove_file(folder.join("cleans.json")).unwrap();
+    fs::write(folder.join("last-clean.json"), serde_json::to_vec(&report.moved).unwrap()).unwrap();
+    // A new clean keeps it.
+    home.file("Library/Caches/two/blob");
+    home.clean(&home.plan("Library/Caches"));
+    let past = history(&home.path).unwrap();
+    assert_eq!(past.len(), 2);
+    put_back(&home.path, Some(past[0].id)).unwrap();
+    assert!(blob.exists());
+}
+
+#[test]
+fn a_damaged_record_is_never_written_over() {
+    let home = Home::new();
+    let blob = home.file("Library/Caches/one/blob");
+    let record = home.path.join("Library/Application Support/HamsterDisk/cleans.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "[{").unwrap();
+    let plan = home.plan("Library/Caches");
+    assert!(matches!(clean(&plan.items, &home.path, &home.trash, &mut |_| {}), Err(CleanError::NoRecord(_))));
+    assert!(blob.exists());
+    assert_eq!(fs::read(&record).unwrap(), b"[{");
+}
+
+#[test]
+fn each_item_says_what_stops_working() {
+    let home = Home::new();
+    home.file("code/.git/HEAD");
+    home.file("code/package.json");
+    home.file("code/node_modules/x/index.js");
+    let plan = home.plan("code");
+    assert_eq!(plan.items[0].effect, "This project won't run until you install its packages again.");
+}
+
+#[test]
+fn an_installed_program_is_left_alone() {
+    let home = Home::new();
+    // The layout that Ghost-CLI makes.
+    for version in ["4.48.9", "5.32.0"] {
+        home.file(&format!("site/versions/{version}/package.json"));
+        home.file(&format!("site/versions/{version}/yarn.lock"));
+        home.file(&format!("site/versions/{version}/node_modules/express/index.js"));
+    }
+    symlink(home.path.join("site/versions/5.32.0"), home.path.join("site/current")).unwrap();
+    assert!(home.plan("").items.is_empty());
+    assert!(home.plan("site/current/node_modules").items.is_empty());
 }

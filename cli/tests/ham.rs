@@ -48,6 +48,7 @@ fn clean_only_previews_without_a_yes() {
     assert!(preview.status.success());
     let text = String::from_utf8(preview.stdout).unwrap();
     assert!(text.contains("Library/Caches/app/") && text.contains("Frees 3.0 MB once"), "{text}");
+    assert!(text.contains("Apps can be slower the next time"), "{text}");
     // Nobody can answer the question here.
     let unasked = Command::new(env!("CARGO_BIN_EXE_ham"))
         .env("HOME", home.path())
@@ -91,12 +92,15 @@ fn cleans_and_undoes() {
 
     let cleaned = ham(&home, &["clean", "--yes"]);
     let gone = !blob.exists();
-    let undone = ham(&home, &["clean", "--undo"]);
+    let list = String::from_utf8(ham(&home, &["clean", "--history"]).stdout).unwrap();
+    let id = list.lines().next().unwrap().rsplit(' ').next().unwrap().to_owned();
+    let undone = ham(&home, &["clean", "--undo", &id]);
     let back = blob.exists();
     hdiutil(&["detach", "-quiet", "-force", at]);
     let text = String::from_utf8(cleaned.stdout).unwrap();
     assert!(cleaned.status.success() && gone, "{text}");
     assert!(text.contains("Moved 1 item (3.0 MB) to the Trash."), "{text}");
+    assert!(list.contains("1 item, 3.0 MB") && list.contains("Library/Caches/app"), "{list}");
     assert!(undone.status.success() && back);
 }
 

@@ -109,6 +109,19 @@ pub fn move_to_trash(_: &std::path::Path) -> std::io::Result<std::path::PathBuf>
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+/// A time in milliseconds since 1970 as local date and time.
+pub fn local_time(milliseconds: u64) -> String {
+    let seconds = (milliseconds / 1000) as libc::time_t;
+    // SAFETY: `tm` is plain numbers, for which zero is valid, and is only written to.
+    let time = unsafe {
+        let mut time = std::mem::zeroed::<libc::tm>();
+        libc::localtime_r(&seconds, &mut time);
+        time
+    };
+    let (year, month) = (time.tm_year + 1900, time.tm_mon + 1);
+    format!("{year}-{month:02}-{:02} {:02}:{:02}", time.tm_mday, time.tm_hour, time.tm_min)
+}
+
 /// Like `rename`, but fails if there is something at `to`.
 #[cfg(target_os = "macos")]
 pub fn rename_without_replacing(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {

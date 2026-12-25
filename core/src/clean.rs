@@ -20,8 +20,10 @@ use crate::scan::{CancelToken, ScanError, ScanOptions, scan};
 use crate::tree::SafeFolder;
 use crate::volume::volume;
 
-/// Where the last clean is recorded, in the home folder.
-const RECORD: &str = "Library/Application Support/HamsterDisk/last-clean.json";
+/// Where cleans are recorded, in the home folder.
+const RECORD: &str = "Library/Application Support/HamsterDisk/cleans.json";
+/// Where version 0.1 kept the last clean only.
+const OLD_RECORD: &str = "Library/Application Support/HamsterDisk/last-clean.json";
 
 /// Finder's own files, not worth a line in the preview.
 const IGNORED: &[&str] = &[".DS_Store", ".localized"];
@@ -38,6 +40,8 @@ pub struct Item {
     pub last_used: Option<i64>,
     pub category: Category,
     pub reason: &'static str,
+    /// What stops working without it.
+    pub effect: &'static str,
     #[serde(skip)]
     identity: (u64, u64),
 }
@@ -91,9 +95,29 @@ pub struct Kept {
     pub reason: String,
 }
 
+/// An earlier clean that can still be undone, at least in part.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PastClean {
+    /// When it began, in milliseconds since 1970. Also its name.
+    pub id: u64,
+    pub moved: Vec<Moved>,
+}
+
+impl PastClean {
+    /// When it began, in local time.
+    pub fn when(&self) -> String {
+        platform::local_time(self.id)
+    }
+    pub fn allocated(&self) -> u64 {
+        self.moved.iter().map(|moved| moved.allocated).sum()
+    }
+}
+
 /// What really happened.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Report {
+    /// The clean that was made or undone, for `put_back`.
+    pub id: u64,
     pub moved: Vec<Moved>,
     /// Items that stayed where they were, and why.
     pub kept: Vec<Kept>,
@@ -118,7 +142,7 @@ pub enum CleanError {
     Root,
     /// Can't tell which items are in use.
     UseUnknown(io::Error),
-    /// Can't save what is needed to put the items back.
+    /// Can't read or save what is needed to put items back.
     NoRecord(io::Error),
     NothingToPutBack,
 }
@@ -137,7 +161,7 @@ impl fmt::Display for CleanError {
                 write!(f, "can't check which items are in use, so nothing was changed: {error}")
             }
             CleanError::NoRecord(error) => {
-                write!(f, "can't save what is needed to undo this, so nothing was changed: {error}")
+                write!(f, "the record for undoing cleans can't be used, so nothing was changed: {error}")
             }
             CleanError::NothingToPutBack => write!(f, "there is no clean to undo"),
         }
@@ -222,8 +246,12 @@ pub fn clean(
         report.free_after = report.free_before;
         return Ok(report);
     }
+    let mut history = load_history(&home).map_err(CleanError::NoRecord)?;
+    let last = history.last().map_or(0, |clean| clean.id);
+    report.id = now().max(last + 1);
+    history.push(PastClean { id: report.id, moved: Vec::new() });
     // Also proves that the record can be written, before anything is moved.
-    save_record(&home, &report.moved).map_err(CleanError::NoRecord)?;
+    save_history(&home, &history).map_err(CleanError::NoRecord)?;
 
     for (number, item) in items.iter().enumerate() {
         let result = match in_use.get(&item.path) {
@@ -235,7 +263,8 @@ pub fn clean(
             Ok(trashed_to) => {
                 let (path, allocated) = (item.path.clone(), item.allocated);
                 report.moved.push(Moved { path, trashed_to, allocated, inode: item.identity.1 });
-                if let Err(error) = save_record(&home, &report.moved) {
+                history.last_mut().expect("added above").moved.clone_from(&report.moved);
+                if let Err(error) = save_history(&home, &history) {
                     // Moving more without a way back would break the promise.
                     let rest = items[number + 1..].iter();
                     report.kept.extend(rest.map(|item| Kept {
@@ -253,32 +282,54 @@ pub fn clean(
     Ok(report)
 }
 
-/// Undoes the last clean: moves its items from the Trash to where they were.
-/// Never replaces anything that is there now.
-pub fn put_back(home: &Path) -> Result<Report, CleanError> {
+/// The cleans that can still be undone, the latest last. Items that are no longer
+/// in the Trash are left out.
+pub fn history(home: &Path) -> Result<Vec<PastClean>, CleanError> {
+    let mut history = load_history(&resolve(home)?).map_err(CleanError::NoRecord)?;
+    for clean in &mut history {
+        clean.moved.retain(is_in_trash);
+    }
+    history.retain(|clean| !clean.moved.is_empty());
+    Ok(history)
+}
+
+/// Undoes a clean, or the latest one: moves its items from the Trash to where they
+/// were. Never replaces anything that is there now.
+pub fn put_back(home: &Path, id: Option<u64>) -> Result<Report, CleanError> {
     refuse_root()?;
     let home = resolve(home)?;
     let rules = Rules::new(&home);
-    let text = fs::read(home.join(RECORD)).map_err(|_| CleanError::NothingToPutBack)?;
-    let record: Vec<Moved> = serde_json::from_slice(&text).map_err(|_| CleanError::NothingToPutBack)?;
-    if record.is_empty() {
-        return Err(CleanError::NothingToPutBack);
+    let mut history = load_history(&home).map_err(CleanError::NoRecord)?;
+    let can_undo = |clean: &PastClean| clean.moved.iter().any(is_in_trash);
+    let past = match id {
+        Some(id) => history.iter_mut().find(|clean| clean.id == id),
+        None => history.iter_mut().rev().find(|clean| can_undo(clean)),
     }
+    .filter(|clean| !clean.moved.is_empty())
+    .ok_or(CleanError::NothingToPutBack)?;
+
     let free = || volume(&home).map_or(0, |volume| volume.free);
-    let mut report = Report { free_before: free(), ..Report::default() };
-    let mut remaining = Vec::new();
-    for moved in record {
+    let mut report = Report { id: past.id, free_before: free(), ..Report::default() };
+    for moved in std::mem::take(&mut past.moved) {
         match put_one_back(&moved, &rules) {
             Ok(()) => report.moved.push(moved),
             Err(reason) => {
                 report.kept.push(Kept { path: moved.path.clone(), reason });
-                remaining.push(moved);
+                past.moved.push(moved);
             }
         }
     }
-    save_record(&home, &remaining).map_err(CleanError::NoRecord)?;
+    save_history(&home, &history).map_err(CleanError::NoRecord)?;
     report.free_after = free();
     Ok(report)
+}
+
+/// Also true if macOS won't say, so that nothing is forgotten by mistake.
+fn is_in_trash(moved: &Moved) -> bool {
+    match moved.trashed_to.symlink_metadata() {
+        Ok(meta) => meta.ino() == moved.inode,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 fn put_one_back(moved: &Moved, rules: &Rules) -> Result<(), String> {
@@ -335,6 +386,7 @@ fn safe_folders(
                 last_used: totals.last_used,
                 category: class.category,
                 reason: class.reason,
+                effect: class.effect,
                 identity: (meta.dev(), meta.ino()),
             });
         }
@@ -368,6 +420,7 @@ fn file_item(path: &Path, meta: &Metadata, class: Class) -> Option<Item> {
         last_used: Some(meta.atime().max(meta.mtime())),
         category: class.category,
         reason: class.reason,
+        effect: class.effect,
         identity: (meta.dev(), meta.ino()),
     })
 }
@@ -420,14 +473,36 @@ fn users_of(items: &[Item]) -> Result<HashMap<PathBuf, String>, CleanError> {
     Ok(used)
 }
 
+fn load_history(home: &Path) -> io::Result<Vec<PastClean>> {
+    let read = |name: &str| match fs::read(home.join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    // A record that can't be understood is an error: writing over it would lose
+    // the way back for everything in it.
+    if let Some(text) = read(RECORD)? {
+        return Ok(serde_json::from_slice(&text)?);
+    }
+    let Some(text) = read(OLD_RECORD)? else { return Ok(Vec::new()) };
+    let time = fs::metadata(home.join(OLD_RECORD))?.mtime();
+    let moved = serde_json::from_slice(&text)?;
+    Ok(vec![PastClean { id: u64::try_from(time).unwrap_or(0) * 1000, moved }])
+}
+
 /// Replaces the record in one step, so that a crash never leaves half of one.
-fn save_record(home: &Path, moved: &[Moved]) -> io::Result<()> {
+fn save_history(home: &Path, history: &[PastClean]) -> io::Result<()> {
     let path = home.join(RECORD);
     let folder = path.parent().expect("the record is in a folder");
     fs::create_dir_all(folder)?;
-    let new = folder.join("last-clean.json.new");
-    fs::write(&new, serde_json::to_vec_pretty(moved)?)?;
+    let new = folder.join("cleans.json.new");
+    fs::write(&new, serde_json::to_vec_pretty(history)?)?;
     fs::rename(new, path)
+}
+
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |time| time.as_millis() as u64)
 }
 
 fn resolve(path: &Path) -> Result<PathBuf, CleanError> {
