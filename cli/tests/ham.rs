@@ -7,8 +7,8 @@ fn ham(home: &std::path::Path, args: &[&str]) -> Output {
 
 fn home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
-    fs::create_dir_all(home.path().join("Library/Caches/app")).unwrap();
-    fs::write(home.path().join("Library/Caches/app/blob"), vec![1; 3_000_000]).unwrap();
+    fs::create_dir_all(home.path().join("Library/Caches/Homebrew")).unwrap();
+    fs::write(home.path().join("Library/Caches/Homebrew/blob"), vec![1; 3_000_000]).unwrap();
     home
 }
 
@@ -18,17 +18,17 @@ fn scans_the_home_folder_by_default() {
     let output = ham(home.path(), &["scan", "--depth", "3"]);
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    let line = text.lines().find(|line| line.contains("Caches/")).unwrap();
+    let line = text.lines().find(|line| line.contains("Homebrew/")).unwrap();
     assert!(line.contains("3.0 MB") && line.contains("Safe"), "{text}");
 }
 
 #[test]
 fn prints_json() {
     let home = home();
-    let path = home.path().join("Library");
+    let path = home.path().join("Library/Caches");
     let output = ham(home.path(), &["scan", "--json", path.to_str().unwrap()]);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["root"]["children"][0]["name"], "Caches");
+    assert_eq!(json["root"]["children"][0]["name"], "Homebrew");
     assert_eq!(json["root"]["children"][0]["label"], "safe");
 }
 
@@ -43,12 +43,12 @@ fn fails_clearly_on_a_missing_folder() {
 #[test]
 fn clean_only_previews_without_a_yes() {
     let home = home();
-    let blob = home.path().join("Library/Caches/app/blob");
+    let blob = home.path().join("Library/Caches/Homebrew/blob");
     let preview = ham(home.path(), &["clean", "--dry-run"]);
     assert!(preview.status.success());
     let text = String::from_utf8(preview.stdout).unwrap();
-    assert!(text.contains("Library/Caches/app/") && text.contains("Frees 3.0 MB once"), "{text}");
-    assert!(text.contains("Apps can be slower the next time"), "{text}");
+    assert!(text.contains("Library/Caches/Homebrew/") && text.contains("Frees 3.0 MB once"), "{text}");
+    assert!(text.contains("The next install or build needs the internet"), "{text}");
     // Nobody can answer the question here.
     let unasked = Command::new(env!("CARGO_BIN_EXE_ham"))
         .env("HOME", home.path())
@@ -86,7 +86,7 @@ fn cleans_and_undoes() {
     hdiutil(&["create", "-quiet", "-size", "40m", "-fs", "APFS", "-volname", "HamTest", image]);
     hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", at, image]);
     let home = mount.join("home");
-    let blob = home.join("Library/Caches/app/blob");
+    let blob = home.join("Library/Caches/Homebrew/blob");
     fs::create_dir_all(blob.parent().unwrap()).unwrap();
     fs::write(&blob, vec![1; 3_000_000]).unwrap();
 
@@ -100,7 +100,7 @@ fn cleans_and_undoes() {
     let text = String::from_utf8(cleaned.stdout).unwrap();
     assert!(cleaned.status.success() && gone, "{text}");
     assert!(text.contains("Moved 1 item (3.0 MB) to the Trash."), "{text}");
-    assert!(list.contains("1 item, 3.0 MB") && list.contains("Library/Caches/app"), "{list}");
+    assert!(list.contains("1 item, 3.0 MB") && list.contains("Library/Caches/Homebrew"), "{list}");
     assert!(undone.status.success() && back);
 }
 
@@ -168,4 +168,23 @@ fn stashes_and_fetches() {
     assert!(done, "{text}");
     let (_, text) = run(&["status"]);
     assert!(text.contains("No folders are moved"), "{text}");
+}
+
+#[test]
+fn clean_leaves_active_projects_out_unless_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    for file in ["code/.git/HEAD", "code/package.json", "code/node_modules/x/index.js"] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::write(home.join(file), vec![1; 20_000]).unwrap();
+    }
+    let clean = |options: &[&str]| {
+        let output = ham(&home, &[&["clean", "--dry-run"], options].concat());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let text = clean(&[]);
+    assert!(text.contains("Found nothing") && text.contains("add --active"), "{text}");
+    assert!(text.contains("project last worked on 20"), "{text}");
+    let text = clean(&["--active"]);
+    assert!(text.contains("Packages of projects") && text.contains("1 item, all labeled Safe"), "{text}");
 }

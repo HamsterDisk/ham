@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::change;
 pub use crate::change::{SystemTrash, Trash};
 use crate::platform;
-use crate::rules::{Category, Class, Label, Rules};
+use crate::rules::{About, Category, Class, Label, Rules};
 use crate::scan::{CancelToken, ScanError, ScanOptions, scan};
 use crate::tree::SafeFolder;
 use crate::volume::volume;
@@ -27,6 +27,27 @@ const OLD_RECORD: &str = "Library/Application Support/HamsterDisk/last-clean.jso
 
 /// Finder's own files, not worth a line in the preview.
 const IGNORED: &[&str] = &[".DS_Store", ".localized"];
+
+/// A project counts as active this long after somebody last worked on it.
+pub const ACTIVE_DAYS: u32 = 30;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Project {
+    /// Its Git repository.
+    pub path: PathBuf,
+    /// When its own files last changed, in seconds since 1970.
+    pub last_worked: Option<i64>,
+    /// Its folders are best left alone. Also true if nobody can tell.
+    pub active: bool,
+}
+
+impl Project {
+    /// The day somebody last worked on it, such as 2026-12-25.
+    pub fn day(&self) -> Option<String> {
+        let time = u64::try_from(self.last_worked?).ok()?;
+        platform::local_time(time * 1000).split(' ').next().map(str::to_owned)
+    }
+}
 
 /// One line of the preview. Only `plan` can make one.
 #[derive(Debug, Clone, Serialize)]
@@ -40,8 +61,10 @@ pub struct Item {
     pub last_used: Option<i64>,
     pub category: Category,
     pub reason: &'static str,
-    /// What stops working without it.
-    pub effect: &'static str,
+    #[serde(flatten)]
+    pub about: About,
+    /// Set for folders that tools made for a project, such as `node_modules`.
+    pub project: Option<Project>,
     #[serde(skip)]
     identity: (u64, u64),
 }
@@ -210,6 +233,15 @@ pub fn plan(targets: &[PathBuf], home: &Path, cancel: &CancelToken) -> Result<Pl
         !covered
     });
     items.sort_by_key(|item| std::cmp::Reverse(item.allocated));
+    let mut projects = HashMap::new();
+    for item in &mut items {
+        let Some(path) = rules.project_of(&item.path) else { continue };
+        let project = projects.entry(path).or_insert_with_key(|path| project(path, &rules, cancel));
+        item.project = Some(project.clone());
+    }
+    if cancel.is_cancelled() {
+        return Err(CleanError::Cancelled);
+    }
 
     let mut in_use = users_of(&items)?;
     let mut left_out = Vec::new();
@@ -225,6 +257,38 @@ pub fn plan(targets: &[PathBuf], home: &Path, cancel: &CancelToken) -> Result<Pl
         false
     });
     Ok(Plan { items, left_out })
+}
+
+fn project(path: &Path, rules: &Rules, cancel: &CancelToken) -> Project {
+    // Git writes here with every commit, checkout and pull.
+    let git = path.join(".git/logs/HEAD").symlink_metadata().ok().map(|meta| meta.mtime());
+    let last_worked = git.max(newest_change(path, rules, cancel));
+    let limit = (now() / 1000) as i64 - i64::from(ACTIVE_DAYS) * 24 * 60 * 60;
+    Project { path: path.to_path_buf(), last_worked, active: last_worked.is_none_or(|time| time > limit) }
+}
+
+/// When a project's own files last changed. What tools put into it doesn't count:
+/// those dates tell when something was installed or built.
+fn newest_change(folder: &Path, rules: &Rules, cancel: &CancelToken) -> Option<i64> {
+    const NOT_OWN: &[&str] = &[".git", ".DS_Store", ".venv", "venv", "vendor", "dist", "build"];
+    let mut newest = None;
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if cancel.is_cancelled() {
+            break;
+        }
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let (name, Ok(meta)) = (entry.file_name(), entry.metadata()) else { continue };
+            let own =
+                name.to_str().is_none_or(|name| !NOT_OWN.contains(&name) && !rules.is_project_part(name));
+            if own && meta.is_dir() {
+                folders.push(entry.path());
+            } else if own && meta.is_file() {
+                newest = newest.max(Some(meta.mtime()));
+            }
+        }
+    }
+    newest
 }
 
 /// Moves previewed items to the Trash. An item that is no longer what the
@@ -386,7 +450,8 @@ fn safe_folders(
                 last_used: totals.last_used,
                 category: class.category,
                 reason: class.reason,
-                effect: class.effect,
+                about: class.about,
+                project: None,
                 identity: (meta.dev(), meta.ino()),
             });
         }
@@ -420,7 +485,8 @@ fn file_item(path: &Path, meta: &Metadata, class: Class) -> Option<Item> {
         last_used: Some(meta.atime().max(meta.mtime())),
         category: class.category,
         reason: class.reason,
-        effect: class.effect,
+        about: class.about,
+        project: None,
         identity: (meta.dev(), meta.ino()),
     })
 }

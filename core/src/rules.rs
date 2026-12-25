@@ -37,57 +37,114 @@ pub enum Category {
     Other,
 }
 
+/// What a kind of Safe item is, for somebody who decides whether to clean it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct About {
+    pub title: &'static str,
+    /// What stops working, or gets slower, once the item is gone.
+    pub effect: &'static str,
+    /// Whether cleaning it is worth it.
+    pub advice: &'static str,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
     pub label: Label,
     pub category: Category,
     pub reason: &'static str,
-    /// What stops working, or gets slower, once the item is gone.
-    pub effect: &'static str,
+    /// Empty unless the label is Safe.
+    pub about: About,
     /// False for the fallback, which children do not inherit as a match.
     matched: bool,
 }
+
+const NOTHING: About = About { title: "", effect: "", advice: "" };
 
 const UNMATCHED: Class = Class {
     label: Label::CheckFirst,
     category: Category::Other,
     reason: "No rule covers this, so look inside before you remove it.",
-    effect: "",
+    about: NOTHING,
     matched: false,
 };
 
+/// A class that is not Safe.
 const fn class(label: Label, category: Category, reason: &'static str) -> Class {
-    let effect = match category {
-        Category::Cache => "Apps can be slower the next time, while they create or download this again.",
-        Category::Logs => "Nothing stops working, but the old log entries are gone.",
-        Category::BuildOutput => "This project won't run until you build it again.",
-        Category::Dependencies => "This project won't run until you install its packages again.",
-        _ => "",
-    };
-    Class { label, category, reason, effect, matched: true }
+    Class { label, category, reason, about: NOTHING, matched: true }
 }
 
-impl Class {
-    const fn effect(self, effect: &'static str) -> Class {
-        Class { effect, ..self }
-    }
+const fn safe(category: Category, about: About, reason: &'static str) -> Class {
+    Class { label: Label::Safe, category, reason, about, matched: true }
 }
+
+const APP_CACHES: About = About {
+    title: "App caches",
+    effect: "Apps can be slower the next time, while they create or download this again.",
+    advice: "Helps for a while. They grow back as you use the apps.",
+};
+const LOGS: About = About {
+    title: "Logs",
+    effect: "Nothing stops working, but the old log entries are gone.",
+    advice: "Worth it, unless you are looking into a problem.",
+};
+const PACKAGES: About = About {
+    title: "Downloaded packages",
+    effect: "Your projects keep working. The next install or build needs the internet and takes longer.",
+    advice: "Worth it when you need space now. If you build often, it comes right back.",
+};
+const GRADLE: About = About {
+    title: "Gradle downloads",
+    effect: "The next Android or Java build downloads its libraries again and takes much longer.",
+    advice: "If you build often, it comes right back. Keep it for a very old project: some libraries it needs may no longer be online.",
+};
+const GRADLE_VERSIONS: About = About {
+    title: "Copies of Gradle",
+    effect: "A project that needs one of these versions downloads it again on its next build.",
+    advice: "Worth it if you rarely build Android or Java projects. Otherwise they come right back.",
+};
+const UPDATES: About = About {
+    title: "Downloaded updates",
+    effect: "Nothing stops working. An update that is not installed yet is downloaded again.",
+    advice: "Worth it. They come back only with the next update.",
+};
+const TEST_BROWSERS: About = About {
+    title: "Browsers for automated tests",
+    effect: "Browser tests and scripts won't run until you install these browsers again.",
+    advice: "Worth it if you no longer run such tests.",
+};
+const DEPENDENCIES: About = About {
+    title: "Packages of projects",
+    effect: "A project won't run until you install its packages again.",
+    advice: "Worth it for projects you no longer work on. An active one needs them right back.",
+};
+const BUILDS: About = About {
+    title: "Build output",
+    effect: "A project won't run until you build it again.",
+    advice: "Worth it for projects you no longer work on. An active one creates it right back.",
+};
+const BUILD_CACHES: About = About {
+    title: "Build caches",
+    effect: "Nothing stops working, but the next build takes longer.",
+    advice: "Worth it for projects you no longer work on. Active ones fill it again.",
+};
+const MARKED: About = About {
+    title: "Folders marked as caches",
+    effect: "The program that made it has to create it again, which can take a while.",
+    advice: "Worth it if you no longer use that program or project.",
+};
 
 use Category as C;
 use Label::{CheckFirst, DontTouch, Safe};
 
-const APP_CACHE: &str = "Apps rebuild their caches when they need them.";
+const APP_CACHE: &str = "The app rebuilds its cache when it needs it.";
 const REDOWNLOAD: &str = "Downloaded packages. The tool downloads them again when needed.";
-const REFETCH: &str =
-    "Your projects keep working. The next install or build needs the internet and takes longer.";
-const TEST_BROWSERS: Class =
-    class(Safe, C::Cache, "Browsers downloaded for automated tests. The tool can download them again.")
-        .effect("Browser tests and scripts won't run until you install these browsers again.");
+const LOG_FILES: &str = "Logs written by apps. New ones are created as needed.";
+const UNKNOWN_CACHES: &str = "Apps keep their caches here. HamsterDisk doesn't know this one, and some apps keep more than a cache here.";
 const MODELS: &str = "Downloaded AI models. Large to download again, and some may no longer be available.";
 
 /// Paths relative to a home folder. The most specific match on a path wins.
 const HOME_RULES: &[(&str, Class)] = &[
-    ("Library/Caches", class(Safe, C::Cache, APP_CACHE)),
+    ("Library/Caches", class(CheckFirst, C::Cache, UNKNOWN_CACHES)),
     // Not Safe, although it is in Caches: the IDE keeps real history here.
     (
         "Library/Caches/JetBrains",
@@ -101,11 +158,8 @@ const HOME_RULES: &[(&str, Class)] = &[
         "Library/Caches/pypoetry/virtualenvs",
         class(CheckFirst, C::Dependencies, "Python environments that your projects use."),
     ),
-    ("Library/Caches/ms-playwright", TEST_BROWSERS),
-    ("Library/Caches/Cypress", TEST_BROWSERS),
-    (".cache/puppeteer", TEST_BROWSERS),
-    ("Library/Logs", class(Safe, C::Logs, "Logs written by apps. New ones are created as needed.")),
-    (".cache", class(Safe, C::Cache, APP_CACHE)),
+    ("Library/Logs", safe(C::Logs, LOGS, LOG_FILES)),
+    (".cache", class(CheckFirst, C::Cache, UNKNOWN_CACHES)),
     ("Library/Caches/llama.cpp", class(CheckFirst, C::AiModels, MODELS)),
     (".cache/gpt4all", class(CheckFirst, C::AiModels, MODELS)),
     (".cache/kagglehub", class(CheckFirst, C::AiModels, MODELS)),
@@ -117,13 +171,20 @@ const HOME_RULES: &[(&str, Class)] = &[
     (".cache/whisper", class(CheckFirst, C::AiModels, MODELS)),
     (".ollama", class(CheckFirst, C::AiModels, MODELS)),
     (".lmstudio", class(CheckFirst, C::AiModels, MODELS)),
-    (".npm/_cacache", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
-    (".npm/_logs", class(Safe, C::Logs, "Logs written by npm.")),
-    (".gradle/caches", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
-    (".cargo/registry", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
-    (".cargo/git", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
-    ("go/pkg/mod", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
-    ("Library/pnpm/store", class(Safe, C::Cache, REDOWNLOAD).effect(REFETCH)),
+    (".npm/_cacache", safe(C::Cache, PACKAGES, REDOWNLOAD)),
+    (".npm/_logs", safe(C::Logs, LOGS, "Logs written by npm.")),
+    (
+        ".gradle/caches",
+        safe(C::Cache, GRADLE, "Libraries and build results that Gradle keeps for all projects."),
+    ),
+    (
+        ".gradle/wrapper/dists",
+        safe(C::Cache, GRADLE_VERSIONS, "Versions of the build tool that your projects asked for."),
+    ),
+    (".cargo/registry", safe(C::Cache, PACKAGES, REDOWNLOAD)),
+    (".cargo/git", safe(C::Cache, PACKAGES, REDOWNLOAD)),
+    ("go/pkg/mod", safe(C::Cache, PACKAGES, REDOWNLOAD)),
+    ("Library/pnpm/store", safe(C::Cache, PACKAGES, REDOWNLOAD)),
     (
         ".m2/repository",
         class(
@@ -138,8 +199,7 @@ const HOME_RULES: &[(&str, Class)] = &[
     ),
     (
         "Library/Developer/Xcode/DerivedData",
-        class(Safe, C::BuildOutput, "Xcode build output. The next build creates it again.")
-            .effect("Nothing stops working, but the next build in Xcode takes longer."),
+        safe(C::BuildOutput, BUILD_CACHES, "Xcode build output. The next build creates it again."),
     ),
     (
         "Library/Developer/Xcode/iOS DeviceSupport",
@@ -153,7 +213,7 @@ const HOME_RULES: &[(&str, Class)] = &[
         "Library/Developer/Xcode/Archives",
         class(CheckFirst, C::DeveloperTools, "Archived app builds. You may need them to read crash reports."),
     ),
-    ("Library/Developer/CoreSimulator/Caches", class(Safe, C::Cache, APP_CACHE)),
+    ("Library/Developer/CoreSimulator/Caches", safe(C::Cache, APP_CACHES, APP_CACHE)),
     (
         "Library/Developer/CoreSimulator/Devices",
         class(CheckFirst, C::DeveloperTools, "Simulators, with the apps and data installed in them."),
@@ -179,13 +239,13 @@ const HOME_RULES: &[(&str, Class)] = &[
     ),
     (
         "Library/Application Support/Steam/steamapps/shadercache",
-        class(Safe, C::Cache, "Prepared graphics code. Steam and the games create it again."),
+        safe(C::Cache, APP_CACHES, "Prepared graphics code. Steam and the games create it again."),
     ),
     (
         "Library/Application Support/Steam/userdata",
         class(CheckFirst, C::AppData, "Saved games, screenshots and settings."),
     ),
-    ("Library/Application Support/Steam/logs", class(Safe, C::Logs, "Logs written by Steam.")),
+    ("Library/Application Support/Steam/logs", safe(C::Logs, LOGS, "Logs written by Steam.")),
     (".rustup", class(CheckFirst, C::DeveloperTools, "Installed Rust toolchains.")),
     (".nvm", class(CheckFirst, C::DeveloperTools, "Installed Node.js versions.")),
     (".Trash", class(CheckFirst, C::Trash, "Items you already moved to the Trash.")),
@@ -199,49 +259,115 @@ const HOME_RULES: &[(&str, Class)] = &[
 ];
 
 const ABSOLUTE_RULES: &[(&str, Class)] = &[
-    ("/Library/Caches", class(Safe, C::Cache, APP_CACHE)),
-    ("/Library/Logs", class(Safe, C::Logs, "Logs written by apps. New ones are created as needed.")),
+    ("/Library/Caches", class(CheckFirst, C::Cache, UNKNOWN_CACHES)),
+    ("/Library/Logs", safe(C::Logs, LOGS, LOG_FILES)),
     ("/Applications", class(CheckFirst, C::Apps, "Installed apps.")),
     ("/opt/homebrew", class(CheckFirst, C::DeveloperTools, "Homebrew and the tools it installed.")),
     ("/usr/local", class(CheckFirst, C::DeveloperTools, "Command-line tools installed on this Mac.")),
     ("/private/var", class(CheckFirst, C::System, "Files macOS and running apps are using.")),
 ];
 
+/// Names in `~/Library/Caches` and `~/.cache` whose makers are known to create them
+/// again. Anything else there needs a look: apps do keep other things in there.
+const KNOWN_CACHES: &[(&[&str], Class)] = &[
+    (
+        &[
+            "CocoaPods",
+            "Homebrew",
+            "Yarn",
+            "composer",
+            "deno",
+            "dotslash",
+            "electron",
+            "electron-builder",
+            "node-gyp",
+            "org.carthage.CarthageKit",
+            "org.swift.swiftpm",
+            "pip",
+            "pnpm",
+            "typescript",
+            "uv",
+            "yarn",
+        ],
+        safe(C::Cache, PACKAGES, REDOWNLOAD),
+    ),
+    (
+        &["Mozilla.sccache", "ccache", "go-build", "sccache"],
+        safe(C::Cache, BUILD_CACHES, "Results of earlier builds. The next build creates them again."),
+    ),
+    (
+        &["Cypress", "ms-playwright", "puppeteer"],
+        safe(
+            C::Cache,
+            TEST_BROWSERS,
+            "Browsers downloaded for automated tests. The tool can download them again.",
+        ),
+    ),
+    (
+        &[
+            "BraveSoftware/Brave-Browser",
+            "Chromium",
+            "Firefox",
+            "Google/Chrome",
+            "Microsoft Edge",
+            "Vivaldi",
+            "com.apple.Safari",
+            "com.apple.dt.Xcode",
+            "com.microsoft.VSCode",
+        ],
+        safe(C::Cache, APP_CACHES, APP_CACHE),
+    ),
+];
+
+/// The two updaters that most apps outside the App Store use name their folders
+/// like this: electron-updater and Squirrel.
+const UPDATER_NAMES: &[&str] = &["-updater", ".ShipIt"];
+
+fn known_cache(tail: &str) -> Option<Class> {
+    let name = tail.strip_prefix("Library/Caches/").or_else(|| tail.strip_prefix(".cache/"))?;
+    if !name.contains('/') && UPDATER_NAMES.iter().any(|end| name.ends_with(end)) {
+        return Some(UPDATER);
+    }
+    KNOWN_CACHES.iter().find(|(names, _)| names.contains(&name)).map(|(_, class)| *class)
+}
+
 /// Folder names that are rebuildable only next to the file that rebuilds them.
 const PROJECT_RULES: &[(&str, &[&str], Class)] = &[
-    ("node_modules", &["package.json"], class(Safe, C::Dependencies, "Installed again from package.json.")),
+    (
+        "node_modules",
+        &["package.json"],
+        safe(C::Dependencies, DEPENDENCIES, "Installed again from package.json."),
+    ),
     (
         "target",
         &["Cargo.toml"],
-        class(Safe, C::BuildOutput, "Rust build output. The next build creates it again."),
+        safe(C::BuildOutput, BUILDS, "Rust build output. The next build creates it again."),
     ),
     (
         ".next",
         &["package.json"],
-        class(Safe, C::BuildOutput, "Next.js build output. The next build creates it again."),
+        safe(C::BuildOutput, BUILDS, "Next.js build output. The next build creates it again."),
     ),
     (
         ".nuxt",
         &["package.json"],
-        class(Safe, C::BuildOutput, "Nuxt build output. The next build creates it again."),
+        safe(C::BuildOutput, BUILDS, "Nuxt build output. The next build creates it again."),
     ),
     (
         ".turbo",
         &["package.json"],
-        class(Safe, C::Cache, "Turborepo cache. The next build creates it again.")
-            .effect("Nothing stops working, but the next build takes longer."),
+        safe(C::Cache, BUILD_CACHES, "Turborepo cache. The next build creates it again."),
     ),
     (
         ".build",
         &["Package.swift"],
-        class(Safe, C::BuildOutput, "Swift build output. The next build creates it again."),
+        safe(C::BuildOutput, BUILDS, "Swift build output. The next build creates it again."),
     ),
-    ("Pods", &["Podfile"], class(Safe, C::Dependencies, "Installed again from the Podfile.")),
+    ("Pods", &["Podfile"], safe(C::Dependencies, DEPENDENCIES, "Installed again from the Podfile.")),
     (
         ".gradle",
         &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
-        class(Safe, C::Cache, "Gradle's project cache. The next build creates it again.")
-            .effect("Nothing stops working, but the next build takes longer."),
+        safe(C::Cache, BUILD_CACHES, "Gradle's project cache. The next build creates it again."),
     ),
 ];
 
@@ -262,11 +388,11 @@ const VERSION_FOLDERS: &[&str] = &["versions", "releases"];
 /// such as Claude, Notion and VS Code, all have these.
 const CHROMIUM: &[&str] = &["Local Storage", "Local State", "Preferences", "Network Persistent State"];
 const WEB_CACHE: Class =
-    class(Safe, C::Cache, "Web content the app saved to load faster. It downloads it again.");
-const GPU_CACHE: Class = class(Safe, C::Cache, "Prepared graphics code. The app creates it again.");
-const CODE_CACHE: Class = class(Safe, C::Cache, "Prepared program code. The app creates it again.");
-const UPDATES: Class =
-    class(Safe, C::Cache, "Downloaded updates that are already installed or can be downloaded again.");
+    safe(C::Cache, APP_CACHES, "Web content the app saved to load faster. It downloads it again.");
+const GPU_CACHE: Class = safe(C::Cache, APP_CACHES, "Prepared graphics code. The app creates it again.");
+const CODE_CACHE: Class = safe(C::Cache, APP_CACHES, "Prepared program code. The app creates it again.");
+const UPDATER: Class =
+    safe(C::Cache, UPDATES, "Downloaded updates that are already installed or can be downloaded again.");
 
 /// Caches that apps keep among their data in Application Support. Like project
 /// folders, they count only next to files that prove what they are.
@@ -289,16 +415,20 @@ const APP_DATA_RULES: &[(&str, &[&str], Class)] = &[
     (
         "CachedExtensionVSIXs",
         &["User"],
-        class(Safe, C::Cache, "Installers of extensions. The installed extensions are stored elsewhere."),
+        safe(
+            C::Cache,
+            APP_CACHES,
+            "Installers of extensions. The installed extensions are stored elsewhere.",
+        ),
     ),
-    ("logs", &["User"], class(Safe, C::Logs, "Logs written by the editor.")),
+    ("logs", &["User"], safe(C::Logs, LOGS, "Logs written by the editor.")),
     // The updater that Google apps, Dropbox and others share.
-    ("crx_cache", &["updater.log"], UPDATES),
+    ("crx_cache", &["updater.log"], UPDATER),
 ];
 
 /// For a folder with a valid CACHEDIR.TAG file, see https://bford.info/cachedir/
 const TAGGED: Class =
-    class(Safe, C::Cache, "The program that made this folder marked it as a cache it can create again.");
+    safe(C::Cache, MARKED, "The program that made this folder marked it as a cache it can create again.");
 
 const APP_BUNDLE: Class =
     class(CheckFirst, C::Apps, "An installed app. Parts of it can't be removed on their own.");
@@ -530,7 +660,10 @@ impl Rules {
 
     fn location_rule(&self, path: &str) -> Option<Class> {
         let table = match home_tail(path, &self.home, "/Users/") {
-            Some(tail) => HOME_RULES.iter().find(|(p, _)| *p == tail),
+            Some(tail) => match HOME_RULES.iter().find(|(p, _)| *p == tail) {
+                None => return known_cache(tail),
+                found => found,
+            },
             None => ABSOLUTE_RULES.iter().find(|(p, _)| *p == path),
         };
         table.map(|(_, class)| *class)
@@ -539,7 +672,7 @@ impl Rules {
     /// The class of a folder that is marked as a cache by a CACHEDIR.TAG file.
     /// The mark counts only where no specific rule applies.
     fn tagged(&self, class: Class) -> Class {
-        let general = matches!(class.category, C::Other | C::AppData | C::Documents);
+        let general = matches!(class.category, C::Other | C::AppData | C::Documents | C::Cache);
         if class.label == CheckFirst && general { TAGGED } else { class }
     }
 
@@ -556,12 +689,21 @@ impl Rules {
         let Some(tail) = home_tail(path, &self.home, "/Users/") else { return false };
         let mut parents: Vec<&str> = tail.split('/').collect();
         parents.pop();
-        !parents.iter().any(|part| VERSION_FOLDERS.contains(part))
-            && Path::new(path)
-                .ancestors()
-                .skip(1)
-                .take(parents.len())
-                .any(|folder| (self.exists)(&folder.join(".git")))
+        !parents.iter().any(|part| VERSION_FOLDERS.contains(part)) && self.repository(path).is_some()
+    }
+
+    fn repository(&self, path: &str) -> Option<PathBuf> {
+        let parents = home_tail(path, &self.home, "/Users/")?.split('/').count() - 1;
+        let mut folders = Path::new(path).ancestors().skip(1).take(parents);
+        folders.find(|folder| (self.exists)(&folder.join(".git"))).map(Path::to_path_buf)
+    }
+
+    /// The Git repository of the project that `path` was made for by project
+    /// tools, or `None` for anything else.
+    pub fn project_of(&self, path: &Path) -> Option<PathBuf> {
+        let made_by_tools = self.is_project_part(path.file_name()?.to_str()?);
+        let path = normalize(path);
+        if made_by_tools && self.in_project_area(&path) { self.repository(&path) } else { None }
     }
 
     /// Project rules match by name, so they apply only where people keep
@@ -645,13 +787,12 @@ mod tests {
     #[test]
     fn caches_and_logs_are_safe() {
         for path in [
-            "/Users/me/Library/Caches",
-            "/Users/me/Library/Caches/com.example/deep/down",
-            "/Users/other/Library/Caches",
+            "/Users/me/Library/Caches/Homebrew/deep/down",
+            "/Users/other/Library/Caches/pip",
             "/Users/me/Library/Logs",
             "/Users/me/.npm/_cacache",
             "/Users/me/Library/Developer/Xcode/DerivedData/App-abc",
-            "/Library/Caches",
+            "/Users/me/.gradle/wrapper/dists",
         ] {
             assert_eq!(label(path, &[]), Safe, "{path}");
         }
@@ -696,7 +837,7 @@ mod tests {
             assert_eq!(label(&format!("/Users/me/code/{name}"), &siblings), CheckFirst, "{name}");
         }
         // A Python environment, even among caches.
-        let cache = class(Safe, C::Cache, "");
+        let cache = safe(C::Cache, APP_CACHES, "");
         let holds = |name: &str| name == "pyvenv.cfg";
         let inside = rules().by_contents(Path::new("/Users/me/.cache/x"), cache, &holds, &|| false);
         assert_eq!(inside.label, CheckFirst);
@@ -706,8 +847,14 @@ mod tests {
     fn every_safe_rule_says_what_happens_without_it() {
         let named = HOME_RULES.iter().chain(ABSOLUTE_RULES).map(|(_, class)| class);
         let found = PROJECT_RULES.iter().chain(APP_DATA_RULES).map(|(_, _, class)| class);
-        for class in named.chain(found).chain([&TAGGED]).filter(|class| class.label == Safe) {
-            assert!(!class.effect.is_empty(), "{}", class.reason);
+        for class in named
+            .chain(found)
+            .chain([&TAGGED, &UPDATER])
+            .chain(KNOWN_CACHES.iter().map(|(_, class)| class))
+            .filter(|class| class.label == Safe)
+        {
+            let About { title, effect, advice } = class.about;
+            assert!(!title.is_empty() && !effect.is_empty() && !advice.is_empty(), "{}", class.reason);
         }
     }
 
@@ -760,20 +907,56 @@ mod tests {
     #[test]
     fn jetbrains_local_history_is_not_a_cache() {
         assert_eq!(label("/Users/me/Library/Caches/JetBrains/PhpStorm2026.2/LocalHistory", &[]), CheckFirst);
-        assert_eq!(label("/Users/me/Library/Caches", &[]), Safe);
+    }
+
+    #[test]
+    fn only_known_caches_are_safe() {
+        for name in ["Library/Caches/some-updater", "Library/Caches/notion.id.ShipIt", ".cache/go-build"] {
+            assert_eq!(label(&format!("/Users/me/{name}"), &[]), Safe, "{name}");
+        }
+        for name in [
+            "Library/Caches",
+            ".cache",
+            "Library/Caches/com.example.notes",
+            "Library/Caches/Google",
+            "Library/Caches/pypoetry/virtualenvs",
+            // The same names somewhere deeper prove nothing.
+            "Library/Caches/com.example.notes/Homebrew",
+            "Library/Caches/com.example.notes/x-updater",
+        ] {
+            assert_eq!(label(&format!("/Users/me/{name}"), &[]), CheckFirst, "{name}");
+        }
+        // Unless the program itself marks the folder as a cache.
+        let unknown = class(CheckFirst, C::Cache, "");
+        let inside = rules().by_contents(
+            Path::new("/Users/me/.cache/ruff"),
+            unknown,
+            &|name| name == "CACHEDIR.TAG",
+            &|| true,
+        );
+        assert_eq!(inside.label, Safe);
+    }
+
+    #[test]
+    fn items_made_for_a_project_know_it() {
+        let project = |path: &str| rules().project_of(Path::new(path));
+        assert_eq!(project("/Users/me/code/web/node_modules"), Some("/Users/me/code".into()));
+        assert_eq!(project("/Users/me/code/web"), None);
+        assert_eq!(project("/Users/me/other/node_modules"), None);
+        assert_eq!(project("/Users/me/Library/Caches/pip"), None);
     }
 
     #[test]
     fn real_data_among_caches_is_not_safe() {
         let caches = "/Users/me/Library/Caches";
         assert_eq!(label(&format!("{caches}/Google/AndroidStudio2026.1/LocalHistory/x"), &[]), CheckFirst);
-        assert_eq!(label(&format!("{caches}/Google/AndroidStudio2026.1/index"), &[]), Safe);
+        assert_eq!(label(&format!("{caches}/Google/AndroidStudio2026.1/index"), &[]), CheckFirst);
         assert_eq!(label(&format!("{caches}/llama.cpp"), &[]), CheckFirst);
 
         let rules = Rules::new(Path::new("/Users/me"));
         let profile = |names: &[&str]| {
             let holds = |name: &str| names.contains(&name);
-            let cache = class(Safe, C::Cache, "");
+            let cache = safe(C::Cache, APP_CACHES, "");
             rules.by_contents(Path::new("/Users/me/Library/Caches/x"), cache, &holds, &|| false).label
         };
         assert_eq!(profile(&["Preferences", "Cookies"]), CheckFirst);

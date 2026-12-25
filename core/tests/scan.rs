@@ -130,8 +130,8 @@ fn shows_moved_folders_as_on_ssd_with_no_local_size() {
 fn reports_folders_it_cannot_read_and_goes_on() {
     let home = Home::new();
     home.file("open/data", 2 * MB);
-    home.file("Library/Caches/app/locked/data", MB);
-    let locked = home.path.join("Library/Caches/app/locked");
+    home.file("Library/Caches/Homebrew/locked/data", MB);
+    let locked = home.path.join("Library/Caches/Homebrew/locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let scan = home.scan();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
@@ -151,7 +151,7 @@ fn reports_folders_it_cannot_read_and_goes_on() {
 #[test]
 fn labels_come_from_rules_and_rise_to_parents() {
     let home = Home::new();
-    home.file("Library/Caches/app/blob", MB);
+    home.file("Library/Caches/Homebrew/blob", MB);
     home.file("Library/Keychains/login.keychain-db", 10);
     home.file("code/.git/HEAD", 10);
     home.file("code/web/package.json", 10);
@@ -162,7 +162,7 @@ fn labels_come_from_rules_and_rise_to_parents() {
     let options = ViewOptions { min_share: 0.0, ..ViewOptions::default() };
     let root = home.scan().view(0, &options).unwrap();
     let library = child(&root, "Library");
-    assert_eq!(child(library, "Caches").label, Label::Safe);
+    assert_eq!(child(child(library, "Caches"), "Homebrew").label, Label::Safe);
     assert_eq!(child(library, "Keychains").label, Label::DontTouch);
     assert_eq!(library.label, Label::DontTouch);
     assert_eq!(child(&root, "Pictures").label, Label::DontTouch);
@@ -194,7 +194,7 @@ fn adds_up_the_safe_part_of_a_folder() {
 #[test]
 fn splits_a_folder_by_label() {
     let home = Home::new();
-    home.file("Library/Caches/app/blob", 3 * MB);
+    home.file("Library/Caches/Homebrew/blob", 3 * MB);
     home.file("Library/Keychains/login", 2 * MB);
     home.file("Library/Other/data", 4 * MB);
     let root = root(&home.scan());

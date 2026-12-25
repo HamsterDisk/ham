@@ -70,7 +70,7 @@ fn uses_the_trash_of_the_same_disk() {
     let image = Image::mount(&base, base.join("mounted"));
     // The whole home folder is on the image, so nothing can reach the real one.
     let home = image.mount.join("home");
-    let caches = home.join("Library/Caches");
+    let caches = home.join("Library/Logs");
     for name in ["one", "two"] {
         fs::create_dir_all(caches.join(name)).unwrap();
         fs::write(caches.join(name).join("blob"), vec![1; 8_000_000]).unwrap();

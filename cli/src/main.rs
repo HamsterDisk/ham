@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use hamsterdisk_core::clean::{LeftOutReason, Plan, Report, SystemTrash, clean, history, plan, put_back};
+use hamsterdisk_core::clean::{
+    Item, LeftOutReason, Plan, Report, SystemTrash, clean, history, plan, put_back,
+};
+use hamsterdisk_core::rules::About;
 use hamsterdisk_core::size::human;
 use hamsterdisk_core::{
     CancelToken, Label, NodeKind, Scan, ScanOptions, SkipReason, ViewNode, ViewOptions, scan,
@@ -49,6 +52,9 @@ enum Command {
         /// Move without asking
         #[arg(short, long)]
         yes: bool,
+        /// Also move folders of projects that were worked on in the last 30 days
+        #[arg(long, conflicts_with_all = ["undo", "history"])]
+        active: bool,
         /// Put the items of a clean back: the last one, or one from --history
         #[arg(long, value_name = "NUMBER", num_args = 0..=1, conflicts_with_all = ["dry_run", "yes"])]
         undo: Option<Option<u64>>,
@@ -77,7 +83,7 @@ fn main() -> ExitCode {
         }
         Command::Clean { undo: Some(id), .. } => run_undo(id),
         Command::Clean { history: true, .. } => run_history(),
-        Command::Clean { paths, dry_run, yes, .. } => run_clean(paths, dry_run, yes),
+        Command::Clean { paths, dry_run, yes, active, .. } => run_clean(paths, dry_run, yes, active),
         Command::Stash(options) => moving::stash(options),
         Command::Fetch(options) => moving::fetch(options),
         Command::Status { json } => moving::status(json),
@@ -140,7 +146,12 @@ fn run_scan(
 }
 
 /// Returns false if an item could not be moved.
-fn run_clean(paths: Vec<PathBuf>, dry_run: bool, yes: bool) -> Result<bool, Box<dyn std::error::Error>> {
+fn run_clean(
+    paths: Vec<PathBuf>,
+    dry_run: bool,
+    yes: bool,
+    with_active: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let home = env::home_dir().ok_or("can't find your home folder")?;
     let targets = if paths.is_empty() { vec![home.clone()] } else { paths };
     let show_progress = io::stderr().is_terminal();
@@ -151,8 +162,10 @@ fn run_clean(paths: Vec<PathBuf>, dry_run: bool, yes: bool) -> Result<bool, Box<
     if show_progress {
         eprint!("\r\x1b[K");
     }
-    let plan = plan?;
-    print_plan(&mut io::stdout().lock(), &plan)?;
+    let mut plan = plan?;
+    let is_active = |item: &Item| item.project.as_ref().is_some_and(|project| project.active);
+    let active: Vec<Item> = plan.items.extract_if(.., |item| !with_active && is_active(item)).collect();
+    print_plan(&mut io::stdout().lock(), &plan, &active)?;
     if plan.items.is_empty() || dry_run {
         return Ok(true);
     }
@@ -219,18 +232,44 @@ fn run_undo(id: Option<u64>) -> Result<bool, Box<dyn std::error::Error>> {
     Ok(report.kept.is_empty())
 }
 
-fn print_plan(out: &mut impl Write, plan: &Plan) -> io::Result<()> {
+/// The items of each kind together, so that what they have in common is said once.
+/// Both the kinds and the items in them start with the biggest.
+fn by_kind(items: &[Item]) -> Vec<(About, Vec<&Item>)> {
+    let mut kinds: Vec<(About, Vec<&Item>)> = Vec::new();
+    for item in items {
+        match kinds.iter_mut().find(|(about, _)| *about == item.about) {
+            Some((_, items)) => items.push(item),
+            None => kinds.push((item.about, vec![item])),
+        }
+    }
+    kinds.sort_by_key(|(_, items)| std::cmp::Reverse(items.iter().map(|item| item.allocated).sum::<u64>()));
+    kinds
+}
+
+fn worked_on(item: &Item) -> String {
+    let Some(project) = &item.project else { return String::new() };
+    match project.day() {
+        Some(day) => format!(", project last worked on {day}"),
+        None => ", can't tell when its project was last worked on".into(),
+    }
+}
+
+fn print_plan(out: &mut impl Write, plan: &Plan, active: &[Item]) -> io::Result<()> {
     if plan.items.is_empty() {
         writeln!(out, "Found nothing to clean that is labeled Safe.")?;
     }
-    for item in &plan.items {
-        let slash = if item.is_folder { "/" } else { "" };
-        writeln!(out, "{:>8}  {}{slash}", human(item.allocated), item.path.display())?;
-        writeln!(out, "{:>8}  {} {}", "", item.reason, item.effect)?;
+    for (about, items) in by_kind(&plan.items) {
+        writeln!(out, "{}\n  {}\n  {}", about.title, about.effect, about.advice)?;
+        for item in items {
+            let slash = if item.is_folder { "/" } else { "" };
+            let (size, path) = (human(item.allocated), item.path.display());
+            writeln!(out, "{size:>10}  {path}{slash}{}", worked_on(item))?;
+        }
+        writeln!(out)?;
     }
     if !plan.items.is_empty() {
         let (least, most) = (human(plan.frees_at_least()), human(plan.allocated()));
-        writeln!(out, "\n{} in {}, all labeled Safe.", most, items(plan.items.len()))?;
+        writeln!(out, "{} in {}, all labeled Safe.", most, items(plan.items.len()))?;
         if least == most {
             writeln!(out, "Frees {most} once the Trash is emptied.")?;
         } else {
@@ -239,6 +278,13 @@ fn print_plan(out: &mut impl Write, plan: &Plan) -> io::Result<()> {
                 "Frees between {least} and {most} once the Trash is emptied. The rest is shared with copies or snapshots."
             )?;
         }
+    }
+    for item in active {
+        let (path, size) = (item.path.display(), human(item.allocated));
+        writeln!(out, "Left out: {path} ({size}){}.", worked_on(item))?;
+    }
+    if !active.is_empty() {
+        writeln!(out, "To clean folders of active projects too, add --active.")?;
     }
     for item in &plan.left_out {
         let why = match (item.reason, &item.used_by) {
