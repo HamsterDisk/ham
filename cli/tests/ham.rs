@@ -188,3 +188,21 @@ fn clean_leaves_active_projects_out_unless_asked() {
     let text = clean(&["--active"]);
     assert!(text.contains("Packages of projects") && text.contains("1 item, all labeled Safe"), "{text}");
 }
+
+#[test]
+fn shows_what_grew() {
+    let home = home();
+    let first = ham(home.path(), &["grew"]);
+    let text = String::from_utf8(first.stdout).unwrap();
+    assert!(first.status.success() && text.contains("Saved the first scan"), "{text}");
+    let text = String::from_utf8(ham(home.path(), &["grew"]).stdout).unwrap();
+    assert!(text.contains("Nothing grew by 50 MB") && text.contains("no scan from a week ago yet"), "{text}");
+    // What was there before was too small to be saved.
+    fs::write(home.path().join("Library/Caches/Homebrew/more"), vec![1; 60_000_000]).unwrap();
+    let text = String::from_utf8(ham(home.path(), &["grew"]).stdout).unwrap();
+    let line = text.lines().find(|line| line.contains("+63 MB")).unwrap();
+    assert!(line.contains("Safe") && line.ends_with("Library/Caches/Homebrew/"), "{text}");
+    let json = ham(home.path(), &["grew", "--json"]).stdout;
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(json["report"]["grown"][0]["label"], "safe");
+}

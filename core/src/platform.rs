@@ -23,6 +23,16 @@ pub fn read_without_side_effects() {
 #[cfg(not(target_os = "macos"))]
 pub fn read_without_side_effects() {}
 
+/// Lets this thread use the processor and the disk only when others don't need them.
+#[cfg(target_os = "macos")]
+pub fn stay_in_the_background() {
+    // SAFETY: plain arguments; affects only the calling thread. A failure is harmless.
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0) };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn stay_in_the_background() {}
+
 /// Bytes that deleting this file would free at once: those not shared with an
 /// APFS clone or held by a snapshot. `None` if the disk can't tell.
 #[cfg(target_os = "macos")]

@@ -9,7 +9,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{MoveError, Record, Result};
 
-const FOLDER: &str = "Library/Application Support/HamsterDisk";
+/// Where HamsterDisk keeps its own records.
+pub(crate) const FOLDER: &str = "Library/Application Support/HamsterDisk";
 
 pub(super) struct Store(Connection);
 

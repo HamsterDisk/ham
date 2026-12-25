@@ -1,7 +1,7 @@
 //! The parallel scanner. It lists folders and reads item details, and never
 //! follows a symlink. Only a deep scan opens files, and only CACHEDIR.TAG ones.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, Metadata};
@@ -35,6 +35,9 @@ pub struct ScanOptions {
     pub progress_every: Duration,
     /// How much of the map each progress report carries.
     pub partial_view: ViewOptions,
+    /// For a scan that nobody waits for: macOS runs it on the efficient cores and
+    /// lets every other program use the disk first.
+    pub background: bool,
 }
 
 impl ScanOptions {
@@ -46,6 +49,7 @@ impl ScanOptions {
             big_file: 1024 * 1024,
             progress_every: Duration::from_millis(400),
             partial_view: ViewOptions::default(),
+            background: false,
         }
     }
 }
@@ -103,6 +107,16 @@ struct State {
     active: usize,
     /// Threads still running.
     running: usize,
+    hard_links: Vec<HardLink>,
+}
+
+/// One of the names of a file that has several.
+struct HardLink {
+    file: (u64, u64),
+    folder: u32,
+    allocated: u64,
+    /// The name that the scan came across first, and counted.
+    counted: bool,
 }
 
 struct Shared<'a> {
@@ -116,6 +130,7 @@ struct Shared<'a> {
     rules: Rules,
     big_file: u64,
     deep: bool,
+    background: bool,
     cancel: &'a CancelToken,
 }
 
@@ -143,6 +158,7 @@ pub fn scan(
     let class = rules.classify_path(&root, true, options.deep);
     let mut root_dir = Dir::new(root.to_string_lossy().into(), 0, class);
     root_dir.own.allocated = meta.blocks() * 512;
+    root_dir.inode = meta.ino();
 
     let threads = options.threads.max(1);
     let shared = Shared {
@@ -151,6 +167,7 @@ pub fn scan(
             queue: vec![Task { id: 0, path: root.clone(), class }],
             active: 0,
             running: threads,
+            hard_links: Vec::new(),
         }),
         work: Condvar::new(),
         finished: Condvar::new(),
@@ -164,6 +181,7 @@ pub fn scan(
         rules,
         big_file: options.big_file,
         deep: options.deep,
+        background: options.background,
         cancel,
     };
 
@@ -187,9 +205,30 @@ pub fn scan(
         }
     });
 
-    let state = shared.state.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = shared.state.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    settle_hard_links(&mut state);
     let complete = state.queue.is_empty() && !cancel.is_cancelled();
     Ok(Scan::new(state.dirs, complete, options.deep))
+}
+
+/// Which name of a hard-linked file gets counted depends on which thread is first,
+/// so it differs from scan to scan. For comparing two scans, such a file belongs to
+/// the innermost folder that holds all its names. `Dir::shift` says what that changes.
+fn settle_hard_links(state: &mut State) {
+    let mut files: HashMap<(u64, u64), u32> = HashMap::new();
+    for link in &state.hard_links {
+        let shared = files.entry(link.file).or_insert(link.folder);
+        // A folder always has a higher number than the one it is in.
+        let mut other = link.folder;
+        while *shared != other {
+            let deeper = if *shared > other { &mut *shared } else { &mut other };
+            *deeper = state.dirs[*deeper as usize].parent;
+        }
+    }
+    for link in state.hard_links.iter().filter(|link| link.counted) {
+        state.dirs[link.folder as usize].shift -= link.allocated as i64;
+        state.dirs[files[&link.file] as usize].shift += link.allocated as i64;
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -246,6 +285,9 @@ impl Drop for Running<'_, '_> {
 fn worker(shared: &Shared) {
     let running = Running(shared);
     platform::read_without_side_effects();
+    if shared.background {
+        platform::stay_in_the_background();
+    }
     let mut state = lock(&shared.state);
     loop {
         if shared.cancel.is_cancelled() {
@@ -275,6 +317,7 @@ struct Found {
     files: Vec<FileRecord>,
     folders: Vec<(Dir, Option<PathBuf>)>,
     skipped: Option<SkipReason>,
+    hard_links: Vec<HardLink>,
     /// Set if the contents say more about this folder than its name does.
     class: Option<Class>,
 }
@@ -283,6 +326,7 @@ struct Found {
 /// that are higher than its own, which `roll_up` relies on.
 fn commit(state: &mut State, task: Task, found: Found) {
     let first = state.dirs.len() as u32;
+    state.hard_links.extend(found.hard_links);
     let dir = &mut state.dirs[task.id as usize];
     dir.own.add(&found.small);
     dir.files = found.files;
@@ -339,6 +383,7 @@ fn read_folder(shared: &Shared, task: &Task) -> Found {
 
         if is_dir {
             let mut dir = Dir::new(name, 0, class);
+            dir.inode = meta.ino();
             if !shared.devices.contains(&meta.dev()) {
                 dir.skipped = Some(SkipReason::OtherVolume);
             } else {
@@ -355,6 +400,15 @@ fn read_folder(shared: &Shared, task: &Task) -> Found {
         let counted_before =
             meta.is_file() && meta.nlink() > 1 && !lock(&shared.hard_links).insert((meta.dev(), meta.ino()));
         let allocated = if counted_before { 0 } else { meta.blocks() * 512 };
+        let has_other_names = meta.is_file() && meta.nlink() > 1;
+        if has_other_names {
+            found.hard_links.push(HardLink {
+                file: (meta.dev(), meta.ino()),
+                folder: task.id,
+                allocated,
+                counted: !counted_before,
+            });
+        }
         let private = if !shared.deep || allocated == 0 || meta.nlink() > 1 {
             // Another hard link would keep the contents, so promise nothing.
             0
@@ -371,7 +425,8 @@ fn read_folder(shared: &Shared, task: &Task) -> Found {
         let external = if meta.is_symlink() { external_target(path) } else { None };
         // A cloud-only file is big by its logical size but uses no space here.
         if external.is_some() || totals.allocated >= shared.big_file {
-            found.files.push(FileRecord { name, totals, class, external });
+            let inode = if has_other_names { 0 } else { meta.ino() };
+            found.files.push(FileRecord { name, totals, class, external, inode });
         } else {
             found.small.add(&totals);
         }

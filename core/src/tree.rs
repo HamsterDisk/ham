@@ -45,6 +45,8 @@ pub(crate) struct FileRecord {
     pub class: Class,
     /// Set when this is a symlink to a folder on another drive.
     pub external: Option<Box<str>>,
+    /// Stays the same when the file is renamed. 0 if it has several names.
+    pub inode: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +62,11 @@ pub(crate) struct Dir {
     pub skipped: Option<SkipReason>,
     /// Moved to the Trash since the scan.
     pub gone: bool,
+    /// Stays the same when the folder is renamed.
+    pub inode: u64,
+    /// Add this to `own.allocated` for a size that two scans agree on, see
+    /// `settle_hard_links`.
+    pub shift: i64,
     /// Folders that came back since the scan, as numbers.
     returned: Vec<u32>,
 }
@@ -76,6 +83,8 @@ impl Dir {
             files: Vec::new(),
             skipped: None,
             gone: false,
+            inode: 0,
+            shift: 0,
             returned: Vec::new(),
         }
     }
@@ -219,6 +228,35 @@ pub(crate) struct SafeFolder {
     pub class: Class,
 }
 
+/// A folder or file in an `Outline`.
+#[derive(Debug, Clone)]
+pub(crate) struct Entry {
+    /// 0 for the scanned folder. An entry is inside the last one before it with a
+    /// smaller depth.
+    pub depth: u16,
+    pub name: String,
+    pub is_file: bool,
+    pub size: u64,
+    pub inode: u64,
+    pub label: Label,
+    pub category: Category,
+    /// Best named as a whole: looking inside would tell nobody more.
+    pub is_unit: bool,
+}
+
+/// The big items of a scan, for comparing it with another one. Paths are relative
+/// to the scanned folder.
+#[derive(Debug, Default)]
+pub(crate) struct Outline {
+    pub entries: Vec<Entry>,
+    /// Folders of unknown size.
+    pub unread: Vec<PathBuf>,
+    /// Folders on another drive: links to one, and places where one is connected.
+    pub elsewhere: Vec<PathBuf>,
+    /// By the number of the folder.
+    sizes: Vec<i64>,
+}
+
 /// A finished or cancelled scan.
 #[derive(Debug, Clone)]
 pub struct Scan {
@@ -227,6 +265,13 @@ pub struct Scan {
     /// False if the scan was cancelled.
     pub complete: bool,
     pub deep: bool,
+}
+
+impl Outline {
+    /// The size of any folder, also of a small one. 0 if it is not in the scan.
+    pub fn size_in(&self, scan: &Scan, path: &Path) -> i64 {
+        scan.find(&scan.root().join(path)).map_or(0, |id| self.sizes[id as usize])
+    }
 }
 
 impl Scan {
@@ -296,6 +341,7 @@ impl Scan {
                 let dir = &mut self.dirs[inner];
                 dir.gone = true;
                 dir.own = Totals::default();
+                dir.shift = 0;
                 dir.files.clear();
                 dir.skipped = None;
             }
@@ -351,8 +397,66 @@ impl Scan {
         let class = self.dirs[id].class;
         let parent = self.dirs[id].parent as usize;
         let external = Some(target.to_string_lossy().into());
-        self.dirs[parent].files.push(FileRecord { name, totals: Totals::default(), class, external });
+        let link = FileRecord { name, totals: Totals::default(), class, external, inode: 0 };
+        self.dirs[parent].files.push(link);
         self.rolled = roll_up(&self.dirs);
+    }
+
+    /// The scanned folder.
+    pub fn root(&self) -> &Path {
+        Path::new(&*self.dirs[0].name)
+    }
+
+    /// Everything of at least `min` bytes.
+    pub(crate) fn outline(&self, min: u64) -> Outline {
+        let mut sizes: Vec<i64> = self.dirs.iter().map(|dir| dir.shift).collect();
+        for id in (1..self.dirs.len()).rev() {
+            sizes[self.dirs[id].parent as usize] += sizes[id];
+        }
+        for (size, rolled) in sizes.iter_mut().zip(&self.rolled) {
+            *size += rolled.totals.allocated as i64;
+        }
+        let mut outline = Outline { sizes, ..Outline::default() };
+        // A stack puts everything inside a folder right behind it.
+        let mut queue = vec![(0, 0, PathBuf::new())];
+        while let Some((id, depth, path)) = queue.pop() {
+            let (dir, rolled) = (&self.dirs[id], &self.rolled[id]);
+            match dir.skipped {
+                Some(SkipReason::NoPermission | SkipReason::ReadError) => outline.unread.push(path.clone()),
+                Some(SkipReason::OtherVolume) => outline.elsewhere.push(path.clone()),
+                // These really use no space here.
+                Some(SkipReason::CloudOnly) | None => {}
+            }
+            let links = dir.files.iter().filter(|file| file.external.is_some());
+            outline.elsewhere.extend(links.map(|file| path.join(&*file.name)));
+            let size = outline.sizes[id].max(0) as u64;
+            if size >= min || id == 0 {
+                outline.entries.push(Entry {
+                    depth,
+                    name: dir.name.to_string(),
+                    is_file: false,
+                    size,
+                    inode: dir.inode,
+                    label: rolled.label,
+                    category: dir.class.category,
+                    is_unit: rolled.label == Label::Safe || dir.class.label == Label::DontTouch,
+                });
+                let files = dir.files.iter().filter(|file| file.inode != 0 && file.totals.allocated >= min);
+                outline.entries.extend(files.map(|file| Entry {
+                    depth: depth + 1,
+                    name: file.name.to_string(),
+                    is_file: true,
+                    size: file.totals.allocated,
+                    inode: file.inode,
+                    label: file.class.label,
+                    category: file.class.category,
+                    is_unit: true,
+                }));
+            }
+            let folders = dir.children().filter(|&id| !self.dirs[id].gone);
+            queue.extend(folders.map(|id| (id, depth + 1, path.join(&*self.dirs[id].name))));
+        }
+        outline
     }
 
     pub fn folder_count(&self) -> usize {

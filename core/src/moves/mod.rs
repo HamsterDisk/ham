@@ -9,7 +9,7 @@ mod allowed;
 mod copy;
 mod npm;
 mod repair;
-mod store;
+pub(crate) mod store;
 mod transfer;
 
 use std::fmt;

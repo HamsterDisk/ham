@@ -2,13 +2,13 @@
 
 See what fills your Mac's disk, from the command line.
 
-`ham` is the free, open-source tool behind HamsterDisk. It
-scans, moves what can be rebuilt to the Trash, and moves folders to an external SSD
+`ham` is the free, open-source tool behind HamsterDisk. It scans, shows what grew,
+moves what can be rebuilt to the Trash, and moves folders to an external SSD
 so that they keep working from their old place.
 
 | Folder | What it is |
 |---|---|
-| `core` | Rust library: scanner, safety rules, cleaning and moving |
+| `core` | Rust library: scanner, safety rules, cleaning, moving and growth |
 | `cli` | The `ham` command, built on `core` |
 
 ## Build and run
@@ -25,6 +25,25 @@ A quick scan measures every size. A deep scan (`--deep`) can take longer and als
 finds how much space deleting would really free, because APFS clones, snapshots and
 hard links can share it, and which folders are marked as caches by a
 `CACHEDIR.TAG` file.
+
+## What grew
+
+```bash
+ham grew                     # scan your home folder, and compare it with last week
+ham grew ~/code              # the same for one folder
+```
+
+Each run scans the folder and saves the names and sizes of its folders and files of 5 MB
+or more, so that a later run has something to compare with. It compares with the scan of
+a week ago, or with the oldest one until there is one. At most one scan a day is kept,
+and nothing older than needed. The records are in
+`~/Library/Application Support/HamsterDisk/scans.db`, below 1 MB each on most Macs, and
+never leave it.
+
+These are not growth, and are left out: a folder that was renamed or moved to the Trash,
+one that `ham` moved to a drive or back, and one that only one of the two scans had
+permission to read. Copies made in Finder count in full, although APFS stores them only
+once.
 
 ## Clean
 

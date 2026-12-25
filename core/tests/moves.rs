@@ -55,7 +55,8 @@ fn a_folder_moves_and_keeps_working_from_its_old_place() {
     let named = seen.iter().filter(|progress| !progress.file.is_empty());
     assert!(named.clone().count() > 0);
     for progress in named {
-        assert!(progress.file.ends_with(".bin") || progress.file.ends_with(".ts"));
+        let known = [".bin", ".ts", "package.json"].iter().any(|end| progress.file.ends_with(end));
+        assert!(known, "{}", progress.file);
     }
     drop(seen);
 

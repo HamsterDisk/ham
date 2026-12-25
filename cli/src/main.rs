@@ -1,8 +1,9 @@
+mod grew;
 mod moving;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -12,7 +13,7 @@ use hamsterdisk_core::clean::{
 use hamsterdisk_core::rules::About;
 use hamsterdisk_core::size::human;
 use hamsterdisk_core::{
-    CancelToken, Label, NodeKind, Scan, ScanOptions, SkipReason, ViewNode, ViewOptions, scan,
+    CancelToken, Label, NodeKind, Scan, ScanError, ScanOptions, SkipReason, ViewNode, ViewOptions, scan,
 };
 
 /// Small SSD? Stash it.
@@ -42,6 +43,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show what grew since last week. Saves folder sizes on this Mac to compare with later.
+    Grew(grew::Grew),
     /// Move items labeled Safe to the Trash. Shows them and asks first.
     Clean {
         /// Files or folders to look in [default: your home folder]
@@ -81,6 +84,7 @@ fn main() -> ExitCode {
         Command::Scan { path, depth, top, deep, json } => {
             run_scan(path, depth, top, deep, json).map(|()| true)
         }
+        Command::Grew(options) => grew::grew(options),
         Command::Clean { undo: Some(id), .. } => run_undo(id),
         Command::Clean { history: true, .. } => run_history(),
         Command::Clean { paths, dry_run, yes, active, .. } => run_clean(paths, dry_run, yes, active),
@@ -115,16 +119,7 @@ fn run_scan(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let home = env::home_dir().ok_or("can't find your home folder")?;
     let path = path.unwrap_or_else(|| home.clone());
-    let show_progress = io::stderr().is_terminal();
-    let scan_options = ScanOptions { deep, ..ScanOptions::new(home) };
-    let result = scan(&path, &scan_options, &CancelToken::default(), &mut |progress| {
-        if show_progress {
-            eprint!("\r\x1b[KScanning: {} in {} files", human(progress.allocated), progress.files);
-        }
-    })?;
-    if show_progress {
-        eprint!("\r\x1b[K");
-    }
+    let result = scan_with_progress(&path, &ScanOptions { deep, ..ScanOptions::new(home) })?;
 
     let options =
         ViewOptions { depth: depth.into(), list: top as usize, deeper: top as usize, min_share: 0.005 };
@@ -143,6 +138,19 @@ fn run_scan(
         print_notes(&mut out, &result)?;
     }
     Ok(())
+}
+
+fn scan_with_progress(path: &Path, options: &ScanOptions) -> Result<Scan, ScanError> {
+    let show_progress = io::stderr().is_terminal();
+    let result = scan(path, options, &CancelToken::default(), &mut |progress| {
+        if show_progress {
+            eprint!("\r\x1b[KScanning: {} in {} files", human(progress.allocated), progress.files);
+        }
+    });
+    if show_progress {
+        eprint!("\r\x1b[K");
+    }
+    result
 }
 
 /// Returns false if an item could not be moved.

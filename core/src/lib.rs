@@ -6,6 +6,7 @@
 pub mod change;
 pub mod clean;
 pub mod fingerprint;
+pub mod growth;
 pub mod moves;
 mod platform;
 pub mod rules;
