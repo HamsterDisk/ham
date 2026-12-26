@@ -258,6 +258,15 @@ pub struct Drive {
     pub free: u64,
 }
 
+/// A folder in the Library that can leave this Mac.
+#[derive(Debug, Clone, Copy)]
+pub struct LibraryFolder {
+    /// For `Scan::view`.
+    pub id: u32,
+    /// How to move it with its own app, for one that a link should not replace.
+    pub instead: Option<&'static str>,
+}
+
 type Volumes = Box<dyn Fn() -> io::Result<Vec<Mounted>> + Send + Sync>;
 
 /// The moved folders of one user.
@@ -310,8 +319,20 @@ impl Moves {
     }
 
     /// The biggest folders of a scan that can move, as numbers for `Scan::view`. A
-    /// folder that can't move as a whole is opened instead.
+    /// folder that can't move as a whole is opened instead. Those in the Library are
+    /// left out, see `movable_in_library`.
     pub fn movable(&self, scan: &Scan, least: u64, most: usize) -> Result<Vec<u32>> {
+        let found = self.search(scan, least, most, false)?;
+        Ok(found.into_iter().map(|folder| folder.id).collect())
+    }
+
+    /// The same for the folders of apps and tools in the Library. Also lists those
+    /// that only their own app should move.
+    pub fn movable_in_library(&self, scan: &Scan, least: u64, most: usize) -> Result<Vec<LibraryFolder>> {
+        self.search(scan, least, most, true)
+    }
+
+    fn search(&self, scan: &Scan, least: u64, most: usize, library: bool) -> Result<Vec<LibraryFolder>> {
         let records = self.records()?;
         let mut found = Vec::new();
         let mut queue: BinaryHeap<(u64, u32)> = scan.folders_in(0).collect();
@@ -320,13 +341,41 @@ impl Moves {
                 break;
             }
             let path = scan.path_of(id);
-            if !scan.protects(id) && allowed::check(&self.rules, &self.home, &path, &records).is_ok() {
-                found.push(id);
+            let inside = self.rules.inside_home(&path);
+            let is_library =
+                inside.as_deref().is_some_and(|inside| inside == "Library" || inside.starts_with("Library/"));
+            if is_library != library {
+                // The way to the Library can lead through the home folder.
+                if library && self.home.starts_with(&path) {
+                    queue.extend(scan.folders_in(id));
+                }
+                continue;
+            }
+            if library && let Some(how) = inside.as_deref().and_then(allowed::own_setting) {
+                found.push(LibraryFolder { id, instead: Some(how) });
+            } else if !scan.protects(id) && allowed::check(&self.rules, &self.home, &path, &records).is_ok() {
+                found.push(LibraryFolder { id, instead: None });
             } else {
                 queue.extend(scan.folders_in(id));
             }
         }
         Ok(found)
+    }
+
+    /// The apps that have something open in one of the folders. Programs that are
+    /// not part of an app are left out.
+    pub fn apps_using(&self, folders: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let home = &self.home;
+        let open = crate::platform::open_files().map_err(|error| MoveError::io(home, error))?;
+        let is_inside = |path: &Path| folders.iter().any(|folder| path.starts_with(folder));
+        let mut apps: Vec<PathBuf> = open
+            .iter()
+            .filter(|(_, path)| is_inside(path))
+            .filter_map(|(program, _)| crate::platform::app_of(program))
+            .collect();
+        apps.sort();
+        apps.dedup();
+        Ok(apps)
     }
 
     fn connected(&self) -> Result<Vec<Mounted>> {

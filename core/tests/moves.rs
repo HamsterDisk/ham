@@ -141,7 +141,14 @@ fn only_tested_kinds_of_folders_move() {
     let world = World::new();
     for path in [
         "Documents/x",
-        "Library/Application Support/Some App/x",
+        "Library/Application Support/Some App/part/x",
+        "Library/Application Support/com.apple.wallpaper/x",
+        "Library/Application Support/MobileSync/Backup/x",
+        "Library/Application Support/HamsterDisk/x",
+        "Library/Application Support/Steam/steamapps/x",
+        "Library/Application Support/Dropbox/x",
+        "Library/Application Support/Google/DriveFS/x",
+        "Library/Containers/org.example.app/x",
         "Library/Caches/x",
         ".config/x",
         "Applications/Tool.app/Contents/x",
@@ -161,7 +168,17 @@ fn only_tested_kinds_of_folders_move() {
         "",
         "Documents",
         "Library",
-        "Library/Application Support/Some App",
+        "Library/Application Support",
+        "Library/Application Support/Some App/part",
+        "Library/Application Support/com.apple.wallpaper",
+        "Library/Application Support/MobileSync",
+        "Library/Application Support/MobileSync/Backup",
+        "Library/Application Support/HamsterDisk",
+        "Library/Application Support/Steam",
+        "Library/Application Support/Steam/steamapps",
+        "Library/Application Support/Dropbox",
+        "Library/Application Support/Google",
+        "Library/Containers/org.example.app",
         "Library/Caches",
         ".config",
         "Applications/Tool.app",
@@ -182,7 +199,12 @@ fn only_tested_kinds_of_folders_move() {
     world.write("Documents/letters/x", "x");
     world.write(".gradle/caches/x", "x");
     world.write(".cache/huggingface/hub/x", "x");
+    world.write("Library/Caches/Homebrew/x", "x");
+    world.write("Library/Caches/org.example.app/x", "x");
     for (path, kind) in [
+        ("Library/Application Support/Some App", Kind::Data),
+        ("Library/Caches/Homebrew", Kind::Cache),
+        ("Library/Caches/org.example.app", Kind::Data),
         ("Documents/letters", Kind::Data),
         ("web", Kind::Project),
         ("repo", Kind::Project),
@@ -463,6 +485,60 @@ fn only_one_move_runs_at_a_time() {
     });
     result.unwrap();
     assert!(matches!(second, Some(Err(MoveError::Busy))), "{second:?}");
+}
+
+#[test]
+fn folders_of_apps_are_found_apart_from_the_others() {
+    let world = World::new();
+    world.write("Movies/Footage/a.mov", noise(3_000_000, 1));
+    world.write("Library/Application Support/Editor/data", noise(4_000_000, 2));
+    world.write("Library/Application Support/Steam/steamapps/game", noise(5_000_000, 3));
+    world.write("Library/Application Support/com.apple.wallpaper/film", noise(6_000_000, 4));
+    world.write("Library/Containers/org.example.app/x", noise(6_000_000, 5));
+    world.write("Library/Caches/Homebrew/x", noise(2_000_000, 6));
+    world.write("Library/Caches/tiny/x", "small");
+    let moves = world.moves();
+    let options = hamsterdisk_core::ScanOptions::new(&world.home);
+    let look = |root: &std::path::Path| {
+        let scan = hamsterdisk_core::scan(root, &options, &CancelToken::default(), &mut |_| {}).unwrap();
+        let view = hamsterdisk_core::ViewOptions::default();
+        let name = |id| scan.view(id, &view).unwrap().name;
+        let here: Vec<_> = moves.movable(&scan, 1_000_000, 10).unwrap().into_iter().map(name).collect();
+        let library = moves.movable_in_library(&scan, 1_000_000, 10).unwrap();
+        (here, library.into_iter().map(|found| (name(found.id), found.instead.is_some())).collect::<Vec<_>>())
+    };
+    let app = |name: &str, own| (name.to_owned(), own);
+    let expected = vec![app("Steam", true), app("Editor", false), app("Homebrew", false)];
+    assert_eq!(look(&world.home), (vec!["Footage".to_owned()], expected.clone()));
+    // Also from above the home folder, and from inside the Library.
+    assert_eq!(look(world.home.parent().unwrap()).1, expected);
+    assert_eq!(look(&world.home.join("Library/Caches")), (vec![], vec![app("Homebrew", false)]));
+}
+
+#[test]
+fn a_link_that_an_app_replaced_is_noticed() {
+    let world = World::new();
+    let data = world.write("Library/Application Support/Editor/data", "old").parent().unwrap().to_path_buf();
+    let cache = world.write("Library/Caches/Homebrew/x", "old").parent().unwrap().to_path_buf();
+    let moves = world.moves();
+    for folder in [&data, &cache] {
+        let moved = world.stash(folder);
+        moves.confirm(&moved.move_id).unwrap();
+        // What some apps do: throw the link away and make a folder.
+        fs::remove_file(folder).unwrap();
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("new"), "new").unwrap();
+    }
+    let states: Vec<_> = moves.repair().unwrap();
+    let of = |folder: &std::path::Path| {
+        states.iter().find(|status| status.record.original_path == folder).unwrap().record.state
+    };
+    // Data is for the user to decide, and both folders stay as they are.
+    assert_eq!(of(&data), State::Conflict);
+    assert_eq!(fs::read_to_string(data.join("new")).unwrap(), "new");
+    // A cache can be made again, so the one on the drive goes on.
+    assert_eq!(of(&cache), State::Healthy);
+    assert!(is_link(&cache) && cache.join("x").exists());
 }
 
 #[test]

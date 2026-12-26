@@ -1,5 +1,5 @@
-//! Which folders can move. Moving is in beta, so only kinds of folders that are
-//! known to work through a link are on the list. Everything else is refused, with
+//! Which folders can move. Moving is in beta, so only kinds of folders that work
+//! through a link are on the list, and the folders that apps keep for themselves. Everything else is refused, with
 //! the reason.
 
 use std::path::{Path, PathBuf};
@@ -41,6 +41,14 @@ const TOOLS: &[(&str, Kind)] = &[
 /// Tools with a setting of their own that only the tool itself can change.
 const OWN_SETTING: &[(&str, &str)] = &[
     (
+        "Library/Application Support/Steam",
+        "Steam can do this itself, which is safer than a link: open Settings > Storage, add the drive, and move your games there.",
+    ),
+    (
+        "Library/Android/sdk",
+        "Android Studio has its own setting for this, which is safer than a link: open the SDK Manager and change Android SDK Location.",
+    ),
+    (
         ".ollama",
         "Ollama has its own setting for this, which is safer than a link: in the Ollama app, open Settings and change Model location.",
     ),
@@ -53,6 +61,62 @@ const OWN_SETTING: &[(&str, &str)] = &[
         "Docker has its own setting for this, which is safer than a link: open Settings > Resources > Advanced and change the disk image location.",
     ),
 ];
+
+/// Each app keeps a folder of its own in these. Such a folder moves as a whole.
+const APP_FOLDERS: &[&str] = &["Library/Application Support", "Library/Caches"];
+
+/// Folders of macOS among those of the apps, in lower case, next to all that start
+/// with "com.apple.". Its services expect them in their place.
+const MACOS: &[&str] = &[
+    "addressbook",
+    "ai_26_0",
+    "animoji",
+    "appplaceholdersyncd",
+    "callhistorydb",
+    "callhistorytransactions",
+    "clouddocs",
+    "cloudkit",
+    "contactsd",
+    "controlcenter",
+    "crashreporter",
+    "differentialprivacy",
+    "diskimages",
+    "dock",
+    "facetime",
+    "familycircle",
+    "familycircled",
+    "familysettings",
+    "fileprovider",
+    "gamekit",
+    "geoservices",
+    "homeenergyd",
+    "icdd",
+    "icloud",
+    "icloudmailagent",
+    "identityservicesd",
+    "intelligenceflow",
+    "knowledge",
+    "locationaccessstored",
+    "metadata",
+    "mobilesync",
+    "music",
+    "networkserviceproxy",
+    "passkit",
+    "sesstorage",
+    "siri",
+    "sirientitycache",
+    "spotlight",
+    "stickersd",
+    "syncservices",
+    "temporaryitems",
+    "tipsd",
+    "tv",
+    "videosubscriptionsd",
+];
+
+/// What apps that sync with a cloud call their folders, in lower case.
+const CLOUD_APPS: &[&str] =
+    &["dropbox", "onedrive", "google/drivefs", "com.microsoft.onedrive", "box", "pcloud"];
 
 /// Files that show a folder is a project.
 const PROJECT: &[&str] = &[
@@ -81,6 +145,38 @@ fn refuse<T>(why: impl Into<String>) -> Result<T> {
 
 fn is_in(path: &str, base: &str) -> bool {
     path.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// What to do instead, for a folder whose own app can move it.
+pub(super) fn own_setting(inside: &str) -> Option<&'static str> {
+    OWN_SETTING.iter().find(|(path, _)| *path == inside).map(|(_, how)| *how)
+}
+
+/// The folder that an app has for itself in one of `APP_FOLDERS`, and what is below it.
+fn app_folder(inside: &str) -> Option<(&str, &str)> {
+    let rest = APP_FOLDERS.iter().find_map(|base| inside.strip_prefix(base)?.strip_prefix('/'))?;
+    Some(rest.split_once('/').unwrap_or((rest, "")))
+}
+
+fn check_app_folder(folder: &Path, name: &str, below: &str) -> Result<()> {
+    let lower = name.to_lowercase();
+    if lower.starts_with("com.apple.") || MACOS.contains(&&*lower) {
+        return refuse("This folder belongs to macOS, which expects it in its place.");
+    }
+    if lower.contains("hamsterdisk") {
+        return refuse("HamsterDisk needs this folder to find what it moved.");
+    }
+    if !below.is_empty() {
+        return refuse(format!("This is part of an app's folder. Move all of {name} instead."));
+    }
+    let syncs = CLOUD_APPS.iter().any(|app| match app.split_once('/') {
+        Some((maker, app)) => lower == maker && folder.join(app).symlink_metadata().is_ok(),
+        None => lower.starts_with(app) && !lower[app.len()..].starts_with(char::is_alphabetic),
+    });
+    if syncs || lower.starts_with("onedrive") {
+        return refuse("This app keeps files in sync with a cloud. Moving its folder could confuse it.");
+    }
+    Ok(())
 }
 
 /// Decides about one folder. `folder` must have its links resolved.
@@ -131,6 +227,11 @@ pub(super) fn check(rules: &Rules, home: &Path, folder: &Path, records: &[Record
     }
     if let Some((_, kind)) = TOOLS.iter().find(|(path, _)| *path == inside) {
         return Ok((*kind, Method::Symlink));
+    }
+    if let Some((name, below)) = app_folder(&inside) {
+        check_app_folder(folder, name, below)?;
+        // Only what the app creates again may be replaced without asking.
+        return Ok((if class.label == Label::Safe { Kind::Cache } else { Kind::Data }, Method::Symlink));
     }
     const NOT_YET: &str = "Moving is in beta, and this kind of folder has not been tested yet.";
     let hidden_or_app =
