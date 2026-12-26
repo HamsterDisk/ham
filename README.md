@@ -1,10 +1,24 @@
 # ham
 
-See what fills your Mac's disk, from the command line.
+**Small SSD? Stash it.** `ham` shows what fills your Mac's disk and gives you the space back, from the command line.
 
-`ham` is the free, open-source tool behind HamsterDisk. It scans, shows what grew,
-moves what can be rebuilt to the Trash, uninstalls apps with what they left behind, and moves folders to an external SSD
-so that they keep working from their old place.
+![ham clean in a terminal, listing 28 GB of caches and build files that can go to the Trash](images/terminal.webp)
+
+- **Clean** what can be rebuilt: caches, logs and build output. It goes to the Trash, and you can undo it.
+- **See what grew** since last week.
+- **Uninstall** apps together with what they left behind.
+- **Move** big folders to an external SSD. They keep working from their old place.
+
+`ham` is free forever and open source, with nothing held back.
+
+## Prefer a window?
+
+[![The HamsterDisk app: folders as bubbles, and a list of what goes to the Trash](images/app.webp)](https://hamsterdisk.com)
+
+This is **HamsterDisk**, coming soon: a separate paid app built on the same engine. It adds the comfort: bubbles to dive
+into, wormholes to other drives, and a hamster. See **[hamsterdisk.com](https://hamsterdisk.com)**.
+
+## What is in here
 
 | Folder | What it is |
 |---|---|
@@ -132,10 +146,12 @@ The drive must use APFS. While in beta, these kinds of folders can move:
 - package caches: npm, Gradle, Cargo, Go and Maven
 - AI models of Hugging Face and LM Studio
 - Xcode archives and device support
+- the folder of an app in `~/Library/Application Support` or `~/Library/Caches`, as a whole. Folders of macOS
+  and of apps that sync with a cloud stay
 
 npm is told about the new place through its own `cache` setting instead of a link.
-Ollama, Docker and Xcode's DerivedData have such a setting too, but only their own
-apps can change it, so `ham` tells you where it is.
+Ollama, Docker, Steam, the Android SDK and Xcode's DerivedData have such a setting too, but only
+their own apps can change it, so `ham` tells you where it is.
 
 All deletes, renames and links go through `core/src/change.rs`, which checks the
 "never touch" list again each time.
@@ -147,4 +163,4 @@ System Settings > Privacy & Security.
 
 ## License
 
-GPL-3.0-only. The HamsterDisk name and logo are not covered by it.
+GPL-3.0-only. The HamsterDisk name, the logo and the pictures in `images` are not covered by it.
