@@ -195,7 +195,7 @@ fn print_plan(out: &mut impl Write, plan: &Plan, with_leftovers: bool, ticks: &[
     } else {
         writeln!(
             out,
-            "Frees between {least} and {most} on this Mac once the Trash is emptied. The rest is shared with copies or snapshots."
+            "Frees up to {most} on this Mac once the Trash is emptied. Copies of these files or macOS snapshots can keep the space in use for longer."
         )?;
     }
     let left: Vec<&Item> =

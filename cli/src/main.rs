@@ -297,7 +297,7 @@ fn print_plan(out: &mut impl Write, plan: &Plan, active: &[Item]) -> io::Result<
         } else {
             writeln!(
                 out,
-                "Frees between {least} and {most} once the Trash is emptied. The rest is shared with copies or snapshots."
+                "Frees up to {most} once the Trash is emptied. Copies of these files or macOS snapshots can keep the space in use for longer."
             )?;
         }
     }
