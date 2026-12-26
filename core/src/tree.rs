@@ -407,6 +407,29 @@ impl Scan {
         self.rolled = roll_up(&self.dirs);
     }
 
+    /// The folders directly in a folder, with their sizes. Those that could not be
+    /// read are left out.
+    pub(crate) fn folders_in(&self, id: u32) -> impl Iterator<Item = (u64, u32)> {
+        let folders = self.dirs[id as usize].children();
+        folders
+            .filter(|&id| !self.dirs[id].gone && self.dirs[id].skipped.is_none())
+            .map(|id| (self.rolled[id].totals.allocated, id as u32))
+    }
+
+    /// True if anything in this folder is on the "never touch" list.
+    pub(crate) fn protects(&self, id: u32) -> bool {
+        self.rolled[id as usize].label == Label::DontTouch
+    }
+
+    pub(crate) fn path_of(&self, id: u32) -> PathBuf {
+        let (mut id, mut names) = (id as usize, Vec::new());
+        while id != 0 {
+            names.push(&*self.dirs[id].name);
+            id = self.dirs[id].parent as usize;
+        }
+        names.iter().rev().fold(self.root().to_path_buf(), |path, name| path.join(name))
+    }
+
     /// The scanned folder.
     pub fn root(&self) -> &Path {
         Path::new(&*self.dirs[0].name)

@@ -12,6 +12,7 @@ mod platform;
 pub mod rules;
 pub mod scan;
 pub mod size;
+pub mod trash;
 mod tree;
 pub mod uninstall;
 pub mod volume;

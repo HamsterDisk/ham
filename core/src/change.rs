@@ -2,9 +2,9 @@
 //! this module. Each function checks the "never touch" list again, whatever its
 //! caller has checked before.
 //!
-//! Things leave through the Trash. There are two exceptions: a backup that the
-//! user confirmed is no longer needed, and an empty folder or link that
-//! HamsterDisk made itself.
+//! Things leave through the Trash. There are three exceptions: a backup that the
+//! user confirmed is no longer needed, an empty folder or link that HamsterDisk
+//! made itself, and what is in the Trash already when the user empties it.
 //!
 //! There is one exception to the "never touch" list: uninstalling an app may move
 //! the private folder of that app in Containers to the Trash, and back.
@@ -225,6 +225,35 @@ pub(crate) fn delete_confirmed_copy(rules: &Rules, path: &Path, move_id: &str, i
     // Look at everything first, so that nothing is deleted if one item can't be.
     check_before_delete(rules, path, meta.dev())?;
     delete_folder(path, meta.dev())
+}
+
+/// Deletes one item of the Trash in the home folder for good, after the user
+/// confirmed it. It must still be the item that the user was told about.
+///
+/// The "never touch" list doesn't count here: it is about places, and whatever is
+/// in the Trash was thrown away.
+pub(crate) fn delete_from_trash(home: &Path, path: &Path, inode: u64) -> io::Result<()> {
+    let trash = home.join(".Trash");
+    if path.parent() != Some(&*trash) || path.file_name().is_none() || trash.canonicalize()? != trash {
+        return Err(refuse("is not in the Trash", path));
+    }
+    let meta = path.symlink_metadata()?;
+    if meta.ino() != inode {
+        return Err(refuse("is a different item now", path));
+    }
+    if meta.dev() != trash.symlink_metadata()?.dev() {
+        return Err(refuse("is on another disk", path));
+    }
+    if meta.is_dir() {
+        return delete_folder(path, meta.dev());
+    }
+    fs::remove_file(path).or_else(|error| {
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        unlock(path)?;
+        fs::remove_file(path)
+    })
 }
 
 fn check_before_delete(rules: &Rules, folder: &Path, device: u64) -> io::Result<()> {

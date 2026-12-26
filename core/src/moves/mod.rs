@@ -13,6 +13,7 @@ mod repair;
 pub(crate) mod store;
 mod transfer;
 
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use crate::change::{SystemTrash, Trash};
 use crate::clean::user;
 use crate::fingerprint::Fingerprint;
 use crate::rules::Rules;
+use crate::tree::Scan;
 use crate::volume::{Mounted, mounted, mounted_at};
 
 pub use remove::Waiting;
@@ -305,6 +307,26 @@ impl Moves {
             .collect();
         drives.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(drives)
+    }
+
+    /// The biggest folders of a scan that can move, as numbers for `Scan::view`. A
+    /// folder that can't move as a whole is opened instead.
+    pub fn movable(&self, scan: &Scan, least: u64, most: usize) -> Result<Vec<u32>> {
+        let records = self.records()?;
+        let mut found = Vec::new();
+        let mut queue: BinaryHeap<(u64, u32)> = scan.folders_in(0).collect();
+        while let Some((size, id)) = queue.pop() {
+            if size < least || found.len() == most {
+                break;
+            }
+            let path = scan.path_of(id);
+            if !scan.protects(id) && allowed::check(&self.rules, &self.home, &path, &records).is_ok() {
+                found.push(id);
+            } else {
+                queue.extend(scan.folders_in(id));
+            }
+        }
+        Ok(found)
     }
 
     fn connected(&self) -> Result<Vec<Mounted>> {

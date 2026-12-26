@@ -464,3 +464,30 @@ fn only_one_move_runs_at_a_time() {
     result.unwrap();
     assert!(matches!(second, Some(Err(MoveError::Busy))), "{second:?}");
 }
+
+#[test]
+fn the_biggest_folders_that_can_move_are_found_wherever_they_are() {
+    let world = World::new();
+    world.write("Movies/Footage/a.mov", noise(3_000_000, 1));
+    world.write("Movies/Clips/b.mov", noise(2_000_000, 2));
+    world.write("Library/Mail/mail", noise(5_000_000, 3));
+    world.write("Documents/tiny/note", "small");
+    let project = world.project("game");
+    let moves = world.moves();
+    let find = || {
+        let scan = hamsterdisk_core::scan(
+            &world.home,
+            &hamsterdisk_core::ScanOptions::new(&world.home),
+            &CancelToken::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let options = hamsterdisk_core::ViewOptions::default();
+        let ids = moves.movable(&scan, 1_000_000, 10).unwrap();
+        ids.into_iter().map(|id| scan.view(id, &options).unwrap().name).collect::<Vec<_>>()
+    };
+    assert_eq!(find(), ["game", "Footage", "Clips"]);
+    // What is moved already is not offered again, and neither is its original.
+    world.stash(&project);
+    assert_eq!(find(), ["Footage", "Clips"]);
+}
