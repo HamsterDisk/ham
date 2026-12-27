@@ -69,7 +69,7 @@ enum Command {
     /// Move an app and what it left on your disk to the Trash. Shows the list and asks first.
     Uninstall(uninstall::Uninstall),
     /// Move a folder to an external SSD. It keeps working from its old place. (Beta)
-    Stash(moving::Stash),
+    Wormhole(moving::Wormhole),
     /// Move a folder back from the SSD. (Beta)
     Fetch(moving::Fetch),
     /// Show the moved folders, and whether they can be reached
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
         Command::Clean { history: true, .. } => run_history(),
         Command::Clean { paths, dry_run, yes, active, .. } => run_clean(paths, dry_run, yes, active),
         Command::Uninstall(options) => uninstall::uninstall(options),
-        Command::Stash(options) => moving::stash(options),
+        Command::Wormhole(options) => moving::wormhole(options),
         Command::Fetch(options) => moving::fetch(options),
         Command::Status { json } => moving::status(json),
         Command::Repair(options) => moving::repair(options),

@@ -1,4 +1,4 @@
-//! Moving folders to a drive and back: `stash`, `fetch`, `status` and `repair`.
+//! Moving folders to a drive and back: `wormhole`, `fetch`, `status` and `repair`.
 
 use std::env;
 use std::error::Error;
@@ -17,7 +17,7 @@ use crate::ask;
 pub type Outcome = Result<bool, Box<dyn Error>>;
 
 #[derive(Args)]
-pub struct Stash {
+pub struct Wormhole {
     /// The folder to move
     folder: PathBuf,
     /// The drive to move it to, such as /Volumes/MySSD [default: the only one connected]
@@ -146,7 +146,7 @@ fn end_line() {
     }
 }
 
-pub fn stash(options: Stash) -> Outcome {
+pub fn wormhole(options: Wormhole) -> Outcome {
     let moves = moves()?;
     if options.confirm {
         return confirm(&moves, &find(&moves, &options.folder)?, options.yes);
@@ -180,7 +180,7 @@ pub fn stash(options: Stash) -> Outcome {
     println!("Now open the program that uses it, and see if all is well. The original is still here:");
     println!("  {}", record.beside_original());
     let folder = quoted(&record.original_path);
-    println!("If it works, free the space:   ham stash --confirm {folder}");
+    println!("If it works, free the space:   ham wormhole --confirm {folder}");
     println!("If not, undo the move:         ham fetch {folder}");
     Ok(true)
 }
@@ -208,7 +208,7 @@ fn explain(moves: &Moves, folder: &Path, error: MoveError) -> Box<dyn Error> {
         let folder = quoted(folder);
         format!(
             "{error}\nYour folder is still in use from where it was, and nothing in it was changed.\n\
-             To go on later:  ham stash --continue {folder}\nTo give up:      ham stash --cancel {folder}"
+             To go on later:  ham wormhole --continue {folder}\nTo give up:      ham wormhole --cancel {folder}"
         )
         .into()
     } else {
@@ -404,7 +404,7 @@ fn print_status(list: Vec<Status>, json: bool) -> Outcome {
         return Ok(all_well);
     }
     if list.is_empty() {
-        writeln!(out, "No folders are moved. To move one: ham stash <folder>")?;
+        writeln!(out, "No folders are moved. To move one: ham wormhole <folder>")?;
     }
     for status in &list {
         let record = &status.record;
@@ -436,7 +436,7 @@ fn describe(status: &Status) -> String {
     let state = match record.step {
         Step::Copying | Step::Switching => {
             return format!(
-                "The move was interrupted. The folder is still here. Go on: ham stash --continue {folder} Give up: ham stash --cancel {folder}"
+                "The move was interrupted. The folder is still here. Go on: ham wormhole --continue {folder} Give up: ham wormhole --cancel {folder}"
             );
         }
         Step::MovedBack | Step::SwitchingBack | Step::DeletingCopy => {
@@ -475,7 +475,7 @@ fn describe(status: &Status) -> String {
     };
     match record.step {
         Step::Moved => {
-            format!("{state} The original is still here too. Free its space: ham stash --confirm {folder}")
+            format!("{state} The original is still here too. Free its space: ham wormhole --confirm {folder}")
         }
         Step::CopyingBack => format!(
             "{state} The move back was interrupted. Go on: ham fetch {folder} Give up: ham fetch --cancel {folder}"

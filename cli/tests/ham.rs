@@ -129,7 +129,7 @@ fn mount(base: &std::path::Path, name: &str) -> Mounted {
 /// A home folder and a drive, each on its own disk image.
 #[test]
 #[cfg(target_os = "macos")]
-fn stashes_and_fetches() {
+fn moves_through_a_wormhole_and_back() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
     let mount = |name: &str| mount(&base, name);
@@ -145,15 +145,15 @@ fn stashes_and_fetches() {
         (output.status.success(), text)
     };
 
-    let (done, text) = run(&["stash", place, "--to", drive, "--dry-run"]);
+    let (done, text) = run(&["wormhole", place, "--to", drive, "--dry-run"]);
     assert!(done && text.contains("3.0 MB in 1 files"), "{text}");
     assert!(!folder.is_symlink());
-    let (done, text) = run(&["stash", place, "--to", drive, "--yes"]);
+    let (done, text) = run(&["wormhole", place, "--to", drive, "--yes"]);
     assert!(done && text.contains("every file was checked"), "{text}");
     assert!(folder.is_symlink() && folder.join("film").exists());
     let (done, text) = run(&["status"]);
-    assert!(done && text.contains("Connected.") && text.contains("ham stash --confirm '"), "{text}");
-    let (done, text) = run(&["stash", place, "--confirm", "--yes"]);
+    assert!(done && text.contains("Connected.") && text.contains("ham wormhole --confirm '"), "{text}");
+    let (done, text) = run(&["wormhole", place, "--confirm", "--yes"]);
     assert!(done && text.contains("for good"), "{text}");
     assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
 

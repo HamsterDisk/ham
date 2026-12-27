@@ -153,7 +153,7 @@ fn a_move_to_a_drive_and_back_is_not_growth() {
     let home = Home::new();
     let project = home.file("code/film/data", 90).parent().unwrap().to_path_buf();
     home.check(0);
-    // The way `ham stash` leaves it until the user confirms.
+    // The way `ham wormhole` leaves it until the user confirms.
     let backup = home.path.join("code/film.backup-1234");
     fs::rename(&project, &backup).unwrap();
     symlink("/Volumes/No Such Drive/HamsterDisk/1234/data", &project).unwrap();

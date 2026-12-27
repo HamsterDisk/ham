@@ -7,7 +7,7 @@
 - **Clean** what can be rebuilt: caches, logs and build output. It goes to the Trash, and you can undo it.
 - **See what grew** since last week.
 - **Uninstall** apps together with what they left behind.
-- **Move** big folders to an external SSD. They keep working from their old place.
+- **Move** big folders to an external SSD. They keep working from their old place. This part is in beta.
 
 `ham` is free forever and open source, with nothing held back.
 
@@ -25,15 +25,29 @@ into, wormholes to other drives, and a hamster. See **[hamsterdisk.com](https://
 | `core` | Rust library: scanner, safety rules, cleaning, uninstalling, moving and growth |
 | `cli` | The `ham` command, built on `core` |
 
-## Build and run
+## Install
 
-You need Rust and Apple's Command Line Tools.
+You need a Mac, [Rust](https://rustup.rs) and Apple's Command Line Tools (`xcode-select --install`).
+
+```bash
+git clone https://github.com/HamsterDisk/ham.git
+cd ham
+cargo install --locked --path cli
+ham scan ~/Downloads
+```
+
+This puts `ham` in `~/.cargo/bin`. To remove it: `cargo uninstall hamsterdisk-cli`.
+
+To run it without installing, and to run the tests:
 
 ```bash
 cargo run --release -p hamsterdisk-cli -- scan ~/Downloads
 cargo run --release -p hamsterdisk-cli -- scan --deep ~/Downloads
 cargo test --workspace
 ```
+
+On a Mac with an Intel chip, add `--release`: a check in the debug build of the
+`objc2` crate stops there by mistake.
 
 A quick scan measures every size. A deep scan (`--deep`) can take longer and also
 finds how much space deleting would really free, because APFS clones, snapshots and
@@ -114,18 +128,21 @@ Always:
 - Apps from the App Store and from installers may belong to an administrator. Then move
   the app to the Trash in Finder, and run `ham uninstall` again if you want to remove the rest.
 
-If the app has data that `ham stash` moved to a drive, that goes to the Trash of the drive.
+If the app has data that `ham wormhole` moved to a drive, that goes to the Trash of the drive.
 If the drive is not connected, the data waits, and `ham` asks you again when you run it with
 the drive connected.
 
 ## Move to an SSD (beta)
 
+Moving folders is in beta. Keep a backup of what you move, and run `--confirm`, which deletes
+the original, only when you have seen that everything works.
+
 ```bash
-ham stash ~/code/big-project            # show the move, ask, copy, check, switch over
-ham stash --confirm ~/code/big-project  # it works: delete the original, free the space
-ham fetch ~/code/big-project            # move it back, with all changes made meanwhile
-ham status                              # moved folders, and whether they can be reached
-ham repair                              # reconnect them after the drive was away
+ham wormhole ~/code/big-project            # show the move, ask, copy, check, switch over
+ham wormhole --confirm ~/code/big-project  # it works: delete the original, free the space
+ham fetch ~/code/big-project               # move it back, with all changes made meanwhile
+ham status                                 # moved folders, and whether they can be reached
+ham repair                                 # reconnect them after the drive was away
 ```
 
 1. The folder is copied to `HamsterDisk/<number>/data` on the drive.
@@ -163,4 +180,4 @@ System Settings > Privacy & Security.
 
 ## License
 
-GPL-3.0-only. The HamsterDisk name, the logo and the pictures in `images` are not covered by it.
+GPL-3.0-only, see [LICENSE](LICENSE). The HamsterDisk name, the logo and the pictures in `images` are not covered by it.
