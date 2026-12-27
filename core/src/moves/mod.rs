@@ -135,7 +135,7 @@ pub struct Record {
     pub backup: Option<Backup>,
     /// What the copy on the drive looked like when it was verified.
     pub copy_stamp: Option<String>,
-    /// Number of the folder that is on its way back to the system disk.
+    /// Number of the folder that is on its way back to the system disk, or came back.
     pub returning: Option<u64>,
     /// Number of an empty local folder that HamsterDisk made.
     pub stand_in: Option<u64>,

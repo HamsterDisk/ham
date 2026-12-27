@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, Metadata};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::change;
 pub use crate::change::{SystemTrash, Trash};
-use crate::moves::{Moves, Record};
+use crate::moves::store::Lock;
+use crate::moves::{MoveError, Moves, Record};
 use crate::platform::{self, Program};
 use crate::rules::{About, Category, Class, Label, Rules};
 use crate::scan::{CancelToken, ScanError, ScanOptions, scan};
@@ -380,17 +381,31 @@ pub(crate) struct Ledger {
     home: PathBuf,
     history: Vec<PastClean>,
     pub id: u64,
+    _lock: Lock,
+}
+
+/// Held while the record changes. The app and `ham` can run at the same time, and
+/// each would write over what the other one added.
+fn lock_history(home: &Path) -> Result<Lock, CleanError> {
+    Lock::named(home, "cleans.lock").map_err(|error| {
+        CleanError::NoRecord(match error {
+            MoveError::Busy => io::Error::other("another clean is running, so wait until it is done"),
+            MoveError::Io(_, error) => error,
+            error => io::Error::other(error),
+        })
+    })
 }
 
 impl Ledger {
     /// Also proves that the record can be written, before anything is moved.
     pub fn begin(home: &Path, app: Option<String>) -> Result<Self, CleanError> {
+        let lock = lock_history(home)?;
         let mut history = load_history(home).map_err(CleanError::NoRecord)?;
         let last = history.last().map_or(0, |clean| clean.id);
         let id = now().max(last + 1);
         history.push(PastClean { id, moved: Vec::new(), app });
         save_history(home, &history).map_err(CleanError::NoRecord)?;
-        Ok(Ledger { home: home.to_path_buf(), history, id })
+        Ok(Ledger { home: home.to_path_buf(), history, id, _lock: lock })
     }
 
     pub fn add(&mut self, moved: Moved) -> io::Result<()> {
@@ -416,6 +431,7 @@ pub fn put_back(home: &Path, id: Option<u64>) -> Result<Report, CleanError> {
     refuse_root()?;
     let home = resolve(home)?;
     let rules = Rules::new(&home);
+    let _history_lock = lock_history(&home)?;
     let mut history = load_history(&home).map_err(CleanError::NoRecord)?;
     let can_undo = |clean: &PastClean| clean.app.is_none() && clean.moved.iter().any(is_in_trash);
     let past = match id {
@@ -701,7 +717,10 @@ fn save_history(home: &Path, history: &[PastClean]) -> io::Result<()> {
     let folder = path.parent().expect("the record is in a folder");
     fs::create_dir_all(folder)?;
     let new = folder.join("cleans.json.new");
-    fs::write(&new, serde_json::to_vec_pretty(history)?)?;
+    let mut file = fs::File::create(&new)?;
+    file.write_all(&serde_json::to_vec_pretty(history)?)?;
+    // Without this, a power cut could leave an empty record under the final name.
+    file.sync_all()?;
     fs::rename(new, path)
 }
 

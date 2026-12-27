@@ -695,10 +695,22 @@ impl Moves {
                 }
                 let place = volume.mount_point.join(&record.target_path);
                 if inode(&place).is_some() {
+                    if record.returning.is_some() && inode(&record.original_path) != record.returning {
+                        let why = "The folder in its place is another one than the one that came back, so the copy on the drive stays.";
+                        return Err(MoveError::Refused(why.into()));
+                    }
                     if Some(stamp(&place)?) != record.copy_stamp {
                         return changed(&place);
                     }
                     refuse_if_used(&[&place])?;
+                }
+                // The original from before the move goes too. Something may have been
+                // written into it that never got to the drive.
+                if let Some(backup) = record.backup.as_ref().filter(|backup| inode(&backup.path).is_some()) {
+                    if stamp(&backup.path)? != backup.stamp {
+                        return changed(&backup.path);
+                    }
+                    refuse_if_used(&[&backup.path])?;
                 }
                 let freed = record.size_bytes;
                 record.step = Step::DeletingCopy;
@@ -826,7 +838,6 @@ impl Moves {
         if record.backup.as_ref().map(|backup| backup.inode) == record.returning {
             record.backup = None;
         }
-        record.returning = None;
         record.step = Step::MovedBack;
         record.state = State::Healthy;
     }

@@ -417,6 +417,35 @@ fn the_backup_is_only_deleted_while_the_moved_folder_is_there() {
 }
 
 #[test]
+fn after_a_return_nothing_is_deleted_that_exists_only_once() {
+    let world = World::new();
+    let folder = world.project("code/app");
+    let moved = world.stash(&folder);
+    let backup = folder.with_file_name(format!("app.backup-{}", moved.move_id));
+    let copy = world.ssd.mount.join("HamsterDisk").join(&moved.move_id).join("data");
+    let moves = world.moves();
+    // A program that still had the original open wrote into it.
+    fs::write(backup.join("only-here"), "x").unwrap();
+    moves.fetch(&moved.move_id, &CancelToken::default(), &mut |_| {}).unwrap();
+    assert!(!folder.join("only-here").exists());
+    assert!(matches!(moves.confirm(&moved.move_id), Err(MoveError::Refused(_))));
+    assert!(backup.join("only-here").exists() && copy.exists());
+    fs::remove_file(backup.join("only-here")).unwrap();
+
+    // Another folder took the place of the one that came back.
+    let aside = folder.with_file_name("aside");
+    fs::rename(&folder, &aside).unwrap();
+    fs::create_dir(&folder).unwrap();
+    assert!(matches!(moves.confirm(&moved.move_id), Err(MoveError::Refused(_))));
+    assert!(backup.exists() && copy.exists());
+
+    fs::remove_dir(&folder).unwrap();
+    fs::rename(&aside, &folder).unwrap();
+    moves.confirm(&moved.move_id).unwrap();
+    assert!(folder.join("package.json").exists() && !backup.exists() && !copy.exists());
+}
+
+#[test]
 fn a_moved_folder_or_one_around_it_can_not_move_again() {
     let world = World::new();
     world.write("Movies/trip/other/x", "x");

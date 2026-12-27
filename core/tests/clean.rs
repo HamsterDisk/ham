@@ -316,6 +316,28 @@ fn every_clean_can_be_put_back_not_only_the_last() {
 }
 
 #[test]
+fn two_cleans_at_a_time_never_lose_a_way_back() {
+    let home = Home::new();
+    let blob = home.file("Library/Logs/one/blob");
+    let plan = home.plan("Library/Logs");
+    /// Starts another clean and an undo while this one is running.
+    struct Meanwhile<'a>(&'a Home, &'a Plan);
+    impl Trash for Meanwhile<'_> {
+        fn trash(&self, path: &Path) -> io::Result<PathBuf> {
+            let Meanwhile(home, plan) = self;
+            let other = clean(&plan.items, &home.path, &home.trash, &mut |_| {});
+            assert!(matches!(other, Err(CleanError::NoRecord(_))));
+            assert!(matches!(put_back(&home.path, None), Err(CleanError::NoRecord(_))));
+            home.trash.trash(path)
+        }
+    }
+    let report = clean(&plan.items, &home.path, &Meanwhile(&home, &plan), &mut |_| {}).unwrap();
+    assert_eq!(report.moved.len(), 1);
+    put_back(&home.path, None).unwrap();
+    assert!(blob.exists());
+}
+
+#[test]
 fn the_record_of_version_0_1_still_counts() {
     let home = Home::new();
     let blob = home.file("Library/Logs/one/blob");

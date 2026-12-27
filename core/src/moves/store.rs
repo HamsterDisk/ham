@@ -139,9 +139,14 @@ pub(crate) struct Lock(File);
 
 impl Lock {
     pub fn take(home: &Path) -> Result<Self> {
+        Self::named(home, "moves.lock")
+    }
+
+    /// Different names don't wait for each other.
+    pub fn named(home: &Path, name: &str) -> Result<Self> {
         let folder = home.join(FOLDER);
         fs::create_dir_all(&folder).map_err(|error| MoveError::io(&folder, error))?;
-        let path = folder.join("moves.lock");
+        let path = folder.join(name);
         let file = File::options()
             .create(true)
             .truncate(false)
