@@ -31,6 +31,8 @@ impl Totals {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
+    /// macOS would ask the user about this folder, and the scan was told not to.
+    NotAsked,
     NoPermission,
     OtherVolume,
     /// Stored in iCloud or another cloud drive. Reading it would download it.
@@ -407,6 +409,20 @@ impl Scan {
         self.rolled = roll_up(&self.dirs);
     }
 
+    /// The links to other drives, each with the place it leads to. Those among things
+    /// that a tool can make again are left out.
+    pub(crate) fn outside_links(&self) -> Vec<(PathBuf, PathBuf)> {
+        let mut links = Vec::new();
+        for (id, dir) in self.dirs.iter().enumerate().filter(|(_, dir)| !dir.gone) {
+            for file in dir.files.iter().filter(|file| file.class.label != Label::Safe) {
+                if let Some(target) = &file.external {
+                    links.push((self.path_of(id as u32).join(&*file.name), PathBuf::from(&**target)));
+                }
+            }
+        }
+        links
+    }
+
     /// The folders directly in a folder, with their sizes. Those that could not be
     /// read are left out.
     pub(crate) fn folders_in(&self, id: u32) -> impl Iterator<Item = (u64, u32)> {
@@ -414,6 +430,11 @@ impl Scan {
         folders
             .filter(|&id| !self.dirs[id].gone && self.dirs[id].skipped.is_none())
             .map(|id| (self.rolled[id].totals.allocated, id as u32))
+    }
+
+    /// The size of a folder, or 0 if the scan does not have it.
+    pub(crate) fn size_of(&self, path: &Path) -> u64 {
+        self.find(path).map_or(0, |id| self.rolled[id as usize].totals.allocated)
     }
 
     /// True if anything in this folder is on the "never touch" list.
@@ -450,7 +471,9 @@ impl Scan {
         while let Some((id, depth, path)) = queue.pop() {
             let (dir, rolled) = (&self.dirs[id], &self.rolled[id]);
             match dir.skipped {
-                Some(SkipReason::NoPermission | SkipReason::ReadError) => outline.unread.push(path.clone()),
+                Some(SkipReason::NotAsked | SkipReason::NoPermission | SkipReason::ReadError) => {
+                    outline.unread.push(path.clone())
+                }
                 Some(SkipReason::OtherVolume) => outline.elsewhere.push(path.clone()),
                 // These really use no space here.
                 Some(SkipReason::CloudOnly) | None => {}

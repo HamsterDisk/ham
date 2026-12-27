@@ -29,54 +29,69 @@ pub(super) const APP: About = About {
     title: "The app",
     effect: "You have to download it again to use it, and may have to enter a license again.",
     advice: "",
+    back: "",
 };
 const DATA: About = About {
     title: "App data",
     effect: "What the app stored for you. This can be documents, accounts, history or projects that exist nowhere else.",
     advice: "Look inside first if you are not sure.",
+    back: "",
 };
 pub(super) const ON_DRIVE: About = About {
     title: "App data on a drive",
     effect: "A folder that you moved to a drive. It can hold documents or projects that exist nowhere else.",
     advice: "Look inside first if you are not sure.",
+    back: "",
 };
 const PRIVATE: About = About {
     title: "Private app data",
     effect: "What the app stored for you in a folder that macOS guards. Apps from the App Store keep nearly everything here, also documents that exist nowhere else.",
     advice: "Look inside first if you are not sure.",
+    back: "",
 };
 const HIDDEN: About = About {
     title: "Hidden folders in your home folder",
     effect: "Settings, sign-ins or downloads. Folders like these often belong to a command-line tool with the same name.",
     advice: "Tick it only if you don't use such a tool.",
+    back: "",
 };
 const SETTINGS: About = About {
     title: "Settings",
     effect: "If you install the app again, it starts with its standard settings.",
     advice: "",
+    back: "",
 };
-const CACHES: About =
-    About { title: "Caches", effect: "Files that the app can usually create or download again.", advice: "" };
-const LOGS: About = About { title: "Logs", effect: "The old log entries of the app are gone.", advice: "" };
+const CACHES: About = About {
+    title: "Caches",
+    effect: "Files that the app can usually create or download again.",
+    advice: "",
+    back: "",
+};
+const LOGS: About =
+    About { title: "Logs", effect: "The old log entries of the app are gone.", advice: "", back: "" };
 const WEB: About = About {
     title: "Website data",
     effect: "Cookies and data of websites in the app. If you install it again, you have to sign in again.",
     advice: "",
+    back: "",
 };
 const WINDOWS: About = About {
     title: "Window positions",
     effect: "The app forgets which windows were open when you last quit it.",
     advice: "",
+    back: "",
 };
 const LOGIN: About = About {
     title: "Login items",
     effect: "This starts a part of the app by itself. Without the app it has nothing to start.",
     advice: "",
+    back: "",
 };
 const SCRIPTS: About = About {
     title: "Scripts",
     effect: "Scripts that the app may run. You may have written some of them yourself.",
     advice: "",
+    back: "",
 };
 
 /// How the items of a folder are named.

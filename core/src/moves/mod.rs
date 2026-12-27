@@ -6,6 +6,7 @@
 //! crash or a pulled cable never leaves a folder in an unknown state.
 
 mod allowed;
+mod by_hand;
 mod copy;
 mod npm;
 mod remove;
@@ -27,6 +28,7 @@ use crate::rules::Rules;
 use crate::tree::Scan;
 use crate::volume::{Mounted, mounted, mounted_at};
 
+pub use by_hand::{LinkState, OwnLink};
 pub use remove::Waiting;
 pub use repair::{Candidate, Side, Status};
 pub use transfer::MovePlan;
@@ -349,6 +351,11 @@ impl Moves {
                 if library && self.home.starts_with(&path) {
                     queue.extend(scan.folders_in(id));
                 }
+                continue;
+            }
+            let part = inside.as_deref().and_then(allowed::big_part);
+            if part.is_some_and(|part| scan.size_of(&self.home.join(part)) >= least) {
+                queue.extend(scan.folders_in(id));
                 continue;
             }
             if library && let Some(how) = inside.as_deref().and_then(allowed::own_setting) {

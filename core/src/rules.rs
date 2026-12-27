@@ -45,6 +45,8 @@ pub struct About {
     pub effect: &'static str,
     /// Whether cleaning it is worth it.
     pub advice: &'static str,
+    /// How it comes back, in a few words.
+    pub back: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +60,7 @@ pub struct Class {
     matched: bool,
 }
 
-const NOTHING: About = About { title: "", effect: "", advice: "" };
+const NOTHING: About = About { title: "", effect: "", advice: "", back: "" };
 
 const UNMATCHED: Class = Class {
     label: Label::CheckFirst,
@@ -81,56 +83,67 @@ const APP_CACHES: About = About {
     title: "App caches",
     effect: "Apps can be slower the next time, while they create or download this again.",
     advice: "Helps for a while. They grow back as you use the apps.",
+    back: "Apps make it again",
 };
 const LOGS: About = About {
     title: "Logs",
     effect: "Nothing stops working, but the old log entries are gone.",
     advice: "Worth it, unless you are looking into a problem.",
+    back: "Only notes about errors",
 };
 const PACKAGES: About = About {
     title: "Downloaded packages",
     effect: "Your projects keep working. The next install or build needs the internet and takes longer.",
     advice: "Worth it when you need space now. If you build often, it comes right back.",
+    back: "Downloaded when needed",
 };
 const GRADLE: About = About {
     title: "Gradle downloads",
     effect: "The next Android or Java build downloads its libraries again and takes much longer.",
     advice: "If you build often, it comes right back. Keep it for a very old project: some libraries it needs may no longer be online.",
+    back: "The next build gets it",
 };
 const GRADLE_VERSIONS: About = About {
     title: "Copies of Gradle",
     effect: "A project that needs one of these versions downloads it again on its next build.",
     advice: "Worth it if you rarely build Android or Java projects. Otherwise they come right back.",
+    back: "Downloaded when needed",
 };
 const UPDATES: About = About {
     title: "Downloaded updates",
     effect: "Nothing stops working. An update that is not installed yet is downloaded again.",
     advice: "Worth it. They come back only with the next update.",
+    back: "Leftovers of updates",
 };
 const TEST_BROWSERS: About = About {
     title: "Browsers for automated tests",
     effect: "Browser tests and scripts won't run until you install these browsers again.",
     advice: "Worth it if you no longer run such tests.",
+    back: "Can be downloaded again",
 };
 const DEPENDENCIES: About = About {
     title: "Packages of projects",
     effect: "A project won't run until you install its packages again.",
     advice: "Worth it for projects you no longer work on. An active one needs them right back.",
+    back: "One command brings it back",
 };
 const BUILDS: About = About {
     title: "Build output",
     effect: "A project won't run until you build it again.",
     advice: "Worth it for projects you no longer work on. An active one creates it right back.",
+    back: "The next build makes it",
 };
 const BUILD_CACHES: About = About {
     title: "Build caches",
     effect: "Nothing stops working, but the next build takes longer.",
     advice: "Worth it for projects you no longer work on. Active ones fill it again.",
+    back: "The next build makes it",
 };
 const MARKED: About = About {
     title: "Folders marked as caches",
     effect: "The program that made it has to create it again, which can take a while.",
     advice: "Worth it if you no longer use that program or project.",
+    back: "Its program makes it again",
 };
 
 use Category as C;
@@ -453,6 +466,22 @@ const PYTHON: Class = class(
 const KEPT_IN_HOME: &[&str] = &["Library/Caches", "Library/Logs", ".cache"];
 const KEPT: &[&str] = &["/Library/Caches", "/Library/Logs"];
 
+/// Folders in the home folder that macOS asks the user about when an app without
+/// Full Disk Access opens them.
+const ASKED_ABOUT: &[&str] = &[
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library/Application Support/AddressBook",
+    "Library/Calendars",
+    "Library/CloudStorage",
+    "Library/Containers",
+    "Library/Group Containers",
+    "Library/Mobile Documents",
+    "Library/Reminders",
+    "Music/Music",
+];
+
 const PROTECTED_ROOTS: &[&str] = &["/system", "/bin", "/sbin", "/usr", "/private/var/db"];
 
 const PROTECTED_IN_HOME: &[(&str, Class)] = &[
@@ -559,6 +588,12 @@ impl Rules {
     /// and `..` parts resolved.
     pub fn is_protected(&self, path: &Path) -> bool {
         self.protected(&normalize(path)).is_some()
+    }
+
+    /// True if opening this folder makes macOS ask the user for permission.
+    pub(crate) fn makes_macos_ask(&self, path: &Path) -> bool {
+        self.inside_home(path).is_some_and(|inside| ASKED_ABOUT.contains(&&*inside))
+            || self.protected_by_name(&normalize(path).to_lowercase()).is_some_and(|class| class == PHOTOS)
     }
 
     /// The part of `path` below this user's own home folder. Empty for the home
@@ -873,8 +908,9 @@ mod tests {
             .chain(KNOWN_CACHES.iter().map(|(_, class)| class))
             .filter(|class| class.label == Safe)
         {
-            let About { title, effect, advice } = class.about;
-            assert!(!title.is_empty() && !effect.is_empty() && !advice.is_empty(), "{}", class.reason);
+            let About { title, effect, advice, back } = class.about;
+            let is_complete = [title, effect, advice, back].iter().all(|text| !text.is_empty());
+            assert!(is_complete, "{}", class.reason);
         }
     }
 

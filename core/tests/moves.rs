@@ -596,3 +596,48 @@ fn the_biggest_folders_that_can_move_are_found_wherever_they_are() {
     world.stash(&project);
     assert_eq!(find(), ["Footage", "Clips"]);
 }
+
+#[test]
+fn links_made_by_hand_are_listed_and_left_alone() {
+    let world = World::new();
+    let link = |path: &str| {
+        let path = world.home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink("/Volumes/No Such Drive/data", &path).unwrap();
+        path
+    };
+    let mine = link("Library/Application Support/Game/Cache");
+    link("work/node_modules/tool");
+    link(".tool/data");
+    symlink("Library", world.home.join("Inside")).unwrap();
+    let scan = || {
+        let options = hamsterdisk_core::ScanOptions::new(&world.home);
+        hamsterdisk_core::scan(&world.home, &options, &CancelToken::default(), &mut |_| {}).unwrap()
+    };
+    let links = world.moves().own_links(&scan()).unwrap();
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!((&links[0].path, &*links[0].drive), (&mine, "No Such Drive"));
+    assert_eq!(links[0].state, hamsterdisk_core::moves::LinkState::Away);
+    assert!(is_link(&mine));
+}
+
+#[test]
+fn a_known_big_part_of_an_app_moves_without_the_rest() {
+    let world = World::new();
+    let app = "Library/Application Support/EVE Online";
+    let big =
+        world.write(&format!("{app}/SharedCache/x"), noise(2_000_000, 1)).parent().unwrap().to_path_buf();
+    let settings = world.write(&format!("{app}/Preferences"), "{}");
+    let bottles = "Library/Application Support/CrossOver/Bottles";
+    world.write(&format!("{bottles}/Game/x"), noise(1_500_000, 2));
+    let options = hamsterdisk_core::ScanOptions::new(&world.home);
+    let scan = hamsterdisk_core::scan(&world.home, &options, &CancelToken::default(), &mut |_| {}).unwrap();
+    let found = world.moves().movable_in_library(&scan, 1_000_000, 10).unwrap();
+    let view = hamsterdisk_core::ViewOptions::default();
+    let names: Vec<_> =
+        found.iter().map(|it| (scan.view(it.id, &view).unwrap().name, it.instead.is_some())).collect();
+    assert_eq!(names, [("SharedCache".to_owned(), false), ("Bottles".to_owned(), true)]);
+    world.stash(&big);
+    assert!(is_link(&big) && !is_link(&settings));
+    assert!(matches!(world.try_stash(&world.home.join(bottles)), Err(MoveError::Refused(_))));
+}

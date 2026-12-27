@@ -33,6 +33,8 @@ const TOOLS: &[(&str, Kind)] = &[
     (".cache/huggingface", Kind::Data),
     (".lmstudio/models", Kind::Data),
     (".cache/lm-studio/models", Kind::Data),
+    // Games.
+    ("Library/Application Support/EVE Online/SharedCache", Kind::Data),
     // Xcode.
     ("Library/Developer/Xcode/Archives", Kind::Data),
     ("Library/Developer/Xcode/iOS DeviceSupport", Kind::Data),
@@ -43,6 +45,10 @@ const OWN_SETTING: &[(&str, &str)] = &[
     (
         "Library/Application Support/Steam",
         "Steam can do this itself, which is safer than a link: open Settings > Storage, add the drive, and move your games there.",
+    ),
+    (
+        "Library/Application Support/CrossOver/Bottles",
+        "CrossOver 24 and later can do this itself, which is safer than a link: open its Settings and change where bottles are stored.",
     ),
     (
         "Library/Android/sdk",
@@ -150,6 +156,14 @@ fn is_in(path: &str, base: &str) -> bool {
 /// What to do instead, for a folder whose own app can move it.
 pub(super) fn own_setting(inside: &str) -> Option<&'static str> {
     OWN_SETTING.iter().find(|(path, _)| *path == inside).map(|(_, how)| *how)
+}
+
+/// The big part of an app's folder that can live elsewhere by itself, so that the
+/// rest can stay.
+pub(super) fn big_part(inside: &str) -> Option<&'static str> {
+    let (_, "") = app_folder(inside)? else { return None };
+    let known = OWN_SETTING.iter().map(|(path, _)| *path).chain(TOOLS.iter().map(|(path, _)| *path));
+    known.into_iter().find(|path| *path != inside && is_in(path, inside))
 }
 
 /// The folder that an app has for itself in one of `APP_FOLDERS`, and what is below it.

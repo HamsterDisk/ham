@@ -18,5 +18,5 @@ pub mod uninstall;
 pub mod volume;
 
 pub use rules::{Category, Label, Rules};
-pub use scan::{CancelToken, Progress, ScanError, ScanOptions, scan};
+pub use scan::{CancelToken, Progress, ScanError, ScanOptions, scan, stay_quiet};
 pub use tree::{Crumb, NodeKind, Scan, SkipReason, Skipped, ViewNode, ViewOptions};

@@ -423,3 +423,28 @@ fn shows_a_folder_that_was_moved_to_a_drive() {
     whole.forget(&film.with_file_name("film.backup-2"), 0);
     assert!(whole.find(&film).is_none() && whole.find(&film.join("new")).is_none());
 }
+
+#[test]
+fn a_quiet_scan_leaves_out_what_macos_asks_about() {
+    let home = Home::new();
+    let guarded = ["Documents", "Library/Containers", "Pictures/Mine.photoslibrary"];
+    for folder in guarded {
+        home.file(&format!("{folder}/x"), 9000);
+    }
+    home.file("Library/Caches/Homebrew/x", 9000);
+    let look = |path: &str, quiet| {
+        let options = ScanOptions { quiet, ..ScanOptions::new(&home.path) };
+        scan(&home.path.join(path), &options, &CancelToken::default(), &mut |_| {}).unwrap()
+    };
+    let quiet = look("", true);
+    let mut skipped: Vec<_> = quiet.skipped().into_iter().map(|item| (item.path, item.reason)).collect();
+    skipped.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        skipped,
+        guarded.map(|folder| (home.path.join(folder).display().to_string(), SkipReason::NotAsked))
+    );
+    assert_eq!(root(&quiet).files, 1);
+    assert!(look("", false).skipped().is_empty());
+    // Whoever picks the folder itself wants to see it.
+    assert_eq!(root(&look("Documents", true)).files, 1);
+}

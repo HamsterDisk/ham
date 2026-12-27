@@ -19,6 +19,15 @@ use crate::platform;
 use crate::rules::{Class, Rules, has_cache_tag};
 use crate::tree::{Dir, FileRecord, Scan, SkipReason, Totals, ViewNode, ViewOptions, roll_up, view};
 
+/// What `ScanOptions::quiet` starts with.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// Decides for all scans that start from now on whether macOS may ask the user
+/// about single folders, see `ScanOptions::quiet`.
+pub fn stay_quiet(quiet: bool) {
+    QUIET.store(quiet, Ordering::Relaxed);
+}
+
 const DATA_VOLUME: &str = "/System/Volumes/Data";
 
 #[derive(Debug, Clone)]
@@ -38,6 +47,9 @@ pub struct ScanOptions {
     /// For a scan that nobody waits for: macOS runs it on the efficient cores and
     /// lets every other program use the disk first.
     pub background: bool,
+    /// Leaves out the folders that macOS asks the user about, such as Documents, so
+    /// that no question comes up. The folder that the scan starts with always counts.
+    pub quiet: bool,
 }
 
 impl ScanOptions {
@@ -50,6 +62,7 @@ impl ScanOptions {
             progress_every: Duration::from_millis(400),
             partial_view: ViewOptions::default(),
             background: false,
+            quiet: QUIET.load(Ordering::Relaxed),
         }
     }
 }
@@ -131,6 +144,7 @@ struct Shared<'a> {
     big_file: u64,
     deep: bool,
     background: bool,
+    quiet: bool,
     cancel: &'a CancelToken,
 }
 
@@ -182,6 +196,7 @@ pub fn scan(
         big_file: options.big_file,
         deep: options.deep,
         background: options.background,
+        quiet: options.quiet,
         cancel,
     };
 
@@ -384,7 +399,9 @@ fn read_folder(shared: &Shared, task: &Task) -> Found {
         if is_dir {
             let mut dir = Dir::new(name, 0, class);
             dir.inode = meta.ino();
-            if !shared.devices.contains(&meta.dev()) {
+            if shared.quiet && shared.rules.makes_macos_ask(path) {
+                dir.skipped = Some(SkipReason::NotAsked);
+            } else if !shared.devices.contains(&meta.dev()) {
                 dir.skipped = Some(SkipReason::OtherVolume);
             } else {
                 dir.own.allocated = meta.blocks() * 512;
