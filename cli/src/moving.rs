@@ -248,6 +248,7 @@ fn print_plan(plan: &MovePlan) {
     println!(
         "Without the drive, this folder can't be used. Moving is in beta, so keep a backup of anything important."
     );
+    println!("Time Machine may not back up what is on {}.", plan.drive_name);
     if plan.is_slow {
         let speed = plan.speed.map(human).unwrap_or_default();
         println!(
